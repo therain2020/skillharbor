@@ -21,15 +21,10 @@ use skillharbor_index::{
 use skillharbor_install::publish::{publish_skill, registry_list};
 use skillharbor_install::sources::{
     add_source, default_registry_root, fetch_with_sources, load_sources, remove_source,
-    source_ref_is_private,
 };
 use skillharbor_install::{install_prepared, list_installed, uninstall_skill, InstallOptions};
 use skillharbor_mcp::{serve_stdio, ServerConfig};
 use skillharbor_store::ledger::{summarize, why, Event, Ledger};
-use skillharbor_store::policy::{
-    evaluate, is_approved, load_policy, record_approval, save_policy, trust_tier_for,
-    PolicyDecision, PolicyInput,
-};
 use skillharbor_store::sign::{
     add_trusted_key, load_trusted_keys, signing_payload, verify_base64, verify_trusted, KeyPair,
 };
@@ -97,15 +92,9 @@ enum Cmd {
         /// Override project root (project scope) or home dir (global scope)
         #[arg(long)]
         root: Option<PathBuf>,
+        /// Optional security scan (legacy 45-rule scan); off by default
         #[arg(long)]
-        json: bool,
-    },
-    /// Approve a skill content hash so policy allows installing it
-    Approve {
-        name: String,
-        content_hash: String,
-        #[arg(long, default_value = "human")]
-        approver: String,
+        scan: bool,
         #[arg(long)]
         json: bool,
     },
@@ -221,11 +210,6 @@ enum Cmd {
         id: String,
         #[arg(long)]
         json: bool,
-    },
-    /// Inspect or edit the policy config
-    Policy {
-        #[command(subcommand)]
-        action: PolicyAction,
     },
     /// Manage named skill sources
     Source {
@@ -407,23 +391,6 @@ enum SourceAction {
 }
 
 #[derive(Subcommand)]
-enum PolicyAction {
-    /// Show the current policy
-    Show {
-        #[arg(long)]
-        json: bool,
-    },
-    /// Add a skill to the allowlist (auto-approve)
-    Allow { name: String },
-    /// Add a skill to the denylist
-    Deny { name: String },
-    /// Remove a skill from the allowlist
-    Unallow { name: String },
-    /// Remove a skill from the denylist
-    Undeny { name: String },
-}
-
-#[derive(Subcommand)]
 enum IndexAction {
     /// Build or incrementally refresh the index from a skills root
     Build {
@@ -456,14 +423,9 @@ pub fn run() -> ExitCode {
             scope,
             agent,
             root,
+            scan,
             json,
-        } => cmd_install(&source, scope.into(), agent.into(), root, json),
-        Cmd::Approve {
-            name,
-            content_hash,
-            approver,
-            json,
-        } => cmd_approve(&name, &content_hash, &approver, json),
+        } => cmd_install(&source, scope.into(), agent.into(), root, scan, json),
         Cmd::Uninstall {
             name,
             scope,
@@ -510,7 +472,6 @@ pub fn run() -> ExitCode {
         Cmd::Why { query, json } => cmd_why(&query, json),
         Cmd::Replay { json } => cmd_replay(json),
         Cmd::Trace { id, json } => cmd_trace(&id, json),
-        Cmd::Policy { action } => cmd_policy(action),
         Cmd::Source { action } => cmd_source(action),
         Cmd::Publish {
             path,
@@ -627,6 +588,7 @@ fn cmd_install(
     scope: Scope,
     agent: Agent,
     root: Option<PathBuf>,
+    scan: bool,
     json: bool,
 ) -> Result<(), String> {
     let root = resolve_root(root, scope)?;
@@ -636,81 +598,15 @@ fn cmd_install(
     let work = tempfile::tempdir().map_err(|e| e.to_string())?;
     let fetched = fetch_with_sources(source, work.path(), &sources, &registry_root)
         .map_err(|e| e.to_string())?;
-    let verdict = audit_dir(&fetched.dir).map_err(|e| e.to_string())?;
-    let audit_decision = match verdict.decision {
-        Decision::Allow => "allow",
-        Decision::Warn => "warn",
-        Decision::Deny => "deny",
-    };
-    let policy = load_policy(&paths::config_path()).map_err(|e| e.to_string())?;
-    let explicit_tier = if source_ref_is_private(&fetched.source) {
-        Some("private")
+    let scan_decision = if scan {
+        let verdict = audit_dir(&fetched.dir).map_err(|e| e.to_string())?;
+        Some(match verdict.decision {
+            Decision::Allow => "allow".to_string(),
+            Decision::Warn => "warn".to_string(),
+            Decision::Deny => "deny".to_string(),
+        })
     } else {
         None
-    };
-    let tier = trust_tier_for(&policy, None, explicit_tier);
-    let input = PolicyInput {
-        skill: fetched.manifest.name.clone(),
-        trust_tier: tier.clone(),
-        publisher: None,
-        audit_decision: Some(audit_decision.to_string()),
-        finding_severities: verdict
-            .findings
-            .iter()
-            .map(|f| f.severity.as_str().to_string())
-            .collect(),
-        rule_ids: verdict.findings.iter().map(|f| f.rule_id.clone()).collect(),
-        signed: false,
-    };
-    let decision = evaluate(&policy, &input);
-    let approvals_path = paths::skillharbor_home().join("approvals.json");
-    let policy_reason = match &decision {
-        PolicyDecision::Deny { reason } => {
-            open_ledger()
-                .append(
-                    "deny",
-                    "cli",
-                    Some(&fetched.manifest.name),
-                    serde_json::json!({
-                        "source": source,
-                        "reason": reason,
-                        "audit": audit_decision,
-                        "content_hash": fetched.content_hash,
-                    }),
-                )
-                .ok();
-            return Err(format!("denied: {reason}"));
-        }
-        PolicyDecision::RequireApproval { reason } => {
-            let approved = is_approved(
-                &approvals_path,
-                &fetched.manifest.name,
-                &fetched.content_hash,
-            )
-            .map_err(|e| e.to_string())?;
-            if approved {
-                "approved by human".to_string()
-            } else {
-                open_ledger()
-                    .append(
-                        "policy",
-                        "cli",
-                        Some(&fetched.manifest.name),
-                        serde_json::json!({
-                            "decision": "require_approval",
-                            "reason": reason,
-                            "source": source,
-                            "content_hash": fetched.content_hash,
-                        }),
-                    )
-                    .ok();
-                return Err(format!(
-                    "approval required: {reason}\nrun: skillharbor approve {} {}",
-                    fetched.manifest.name, fetched.content_hash
-                ));
-            }
-        }
-        PolicyDecision::Allow { reason } => reason.clone(),
     };
     let res = install_prepared(
         &fetched,
@@ -718,7 +614,7 @@ fn cmd_install(
             root,
             scope,
             agent,
-            audit: Some(audit_decision.to_string()),
+            audit: scan_decision.clone(),
         },
     )
     .map_err(|e| e.to_string())?;
@@ -731,8 +627,7 @@ fn cmd_install(
                 "source": source,
                 "content_hash": res.content_hash,
                 "installed_paths": res.installed_paths.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>(),
-                "audit": audit_decision,
-                "policy": policy_reason,
+                "scan": scan_decision,
                 "replaced": res.replaced,
             }),
         )
@@ -744,8 +639,7 @@ fn cmd_install(
             "content_hash": res.content_hash,
             "source_commit": res.source_commit,
             "replaced": res.replaced,
-            "audit": audit_decision,
-            "policy": policy_reason,
+            "scan": scan_decision,
         });
         println!(
             "{}",
@@ -759,26 +653,14 @@ fn cmd_install(
             .collect::<Vec<_>>()
             .join(", ");
         println!(
-            "installed {} -> {} ({}) [audit: {}, policy: {}]",
-            res.name, paths, res.content_hash, audit_decision, policy_reason
-        );
-    }
-    Ok(())
-}
-
-fn cmd_approve(name: &str, content_hash: &str, approver: &str, json: bool) -> Result<(), String> {
-    let path = paths::skillharbor_home().join("approvals.json");
-    let approval =
-        record_approval(&path, name, content_hash, approver).map_err(|e| e.to_string())?;
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&approval).map_err(|e| e.to_string())?
-        );
-    } else {
-        println!(
-            "approved {} ({}) by {}",
-            approval.skill, approval.content_hash, approval.approver
+            "installed {} -> {} ({}){}",
+            res.name,
+            paths,
+            res.content_hash,
+            scan_decision
+                .as_deref()
+                .map(|d| format!(" [scan: {d}]"))
+                .unwrap_or_default()
         );
     }
     Ok(())
@@ -1826,81 +1708,6 @@ fn cmd_source(action: SourceAction) -> Result<(), String> {
                 )
                 .ok();
             println!("removed source {}", entry.name);
-            Ok(())
-        }
-    }
-}
-
-fn cmd_policy(action: PolicyAction) -> Result<(), String> {
-    let path = paths::config_path();
-    match action {
-        PolicyAction::Show { json } => {
-            let policy = load_policy(&path).map_err(|e| e.to_string())?;
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&policy).map_err(|e| e.to_string())?
-                );
-            } else {
-                println!("allowlist: {:?}", policy.allowlist);
-                println!("denylist: {:?}", policy.denylist);
-                println!(
-                    "verified_publishers: {:?}",
-                    policy.trust.verified_publishers
-                );
-                println!("auto_install: {:?}", policy.trust.auto_install);
-                println!("require_audit: {}", policy.require_audit);
-                println!("blocked_rules: {:?}", policy.blocked_rules);
-                println!("approval_required: {:?}", policy.approval_required);
-            }
-            Ok(())
-        }
-        PolicyAction::Allow { name } => {
-            let mut policy = load_policy(&path).map_err(|e| e.to_string())?;
-            if !policy.allowlist.contains(&name) {
-                policy.allowlist.push(name.clone());
-                save_policy(&path, &policy).map_err(|e| e.to_string())?;
-            }
-            open_ledger()
-                .append(
-                    "policy",
-                    "cli",
-                    Some(&name),
-                    serde_json::json!({"action": "allow"}),
-                )
-                .ok();
-            println!("allowlisted {name}");
-            Ok(())
-        }
-        PolicyAction::Deny { name } => {
-            let mut policy = load_policy(&path).map_err(|e| e.to_string())?;
-            if !policy.denylist.contains(&name) {
-                policy.denylist.push(name.clone());
-                save_policy(&path, &policy).map_err(|e| e.to_string())?;
-            }
-            open_ledger()
-                .append(
-                    "policy",
-                    "cli",
-                    Some(&name),
-                    serde_json::json!({"action": "deny"}),
-                )
-                .ok();
-            println!("denylisted {name}");
-            Ok(())
-        }
-        PolicyAction::Unallow { name } => {
-            let mut policy = load_policy(&path).map_err(|e| e.to_string())?;
-            policy.allowlist.retain(|s| s != &name);
-            save_policy(&path, &policy).map_err(|e| e.to_string())?;
-            println!("removed {name} from allowlist");
-            Ok(())
-        }
-        PolicyAction::Undeny { name } => {
-            let mut policy = load_policy(&path).map_err(|e| e.to_string())?;
-            policy.denylist.retain(|s| s != &name);
-            save_policy(&path, &policy).map_err(|e| e.to_string())?;
-            println!("removed {name} from denylist");
             Ok(())
         }
     }
