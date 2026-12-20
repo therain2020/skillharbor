@@ -2,6 +2,11 @@
 
 All notable changes to `skillharbor` are documented here. Versions increment by 0.0.1 from 0.0.1.
 
+## 0.0.4 — 2026-12-20
+
+- New `skillharbor-catalog` crate: `sources.yaml` (dir/github sources, subpath, visibility, on_change), incremental sync (commit/content-hash based), added/changed/renamed/removed classification with file-level diff summaries, conflicts/variants, deprecated registry, manifest (`catalog/_index/manifest.json`), PR body renderer and central-repo `init` scaffold.
+- CLI: `harbor source list|add|remove --repo <dir>` (sources.yaml), `harbor sync --repo <dir> [--apply] [--source] [--offline] [--json]` — dir sources verified end-to-end (plan → apply → incremental 0 changes).
+
 ## 0.0.3 — 2026-12-20
 
 - Install is no longer gated: default fetch → install (no approval prompt, no mandatory audit). `--scan` runs the legacy 45-rule scan as a non-blocking label recorded in the lockfile/ledger.

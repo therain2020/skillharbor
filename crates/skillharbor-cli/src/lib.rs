@@ -7,6 +7,11 @@ use skillharbor_audit::permissions::{audit_dir_with_permissions, check_permissio
 use skillharbor_audit::scan::{audit_dir, quarantine};
 use skillharbor_audit::Decision;
 use skillharbor_bench::{load_tasks, run_route_bench, run_synthetic_bench, BenchOptions};
+use skillharbor_catalog::sources::{
+    add_source as catalog_add_source, load_sources as catalog_load_sources,
+    remove_source as catalog_remove_source, SourceEntry as CatalogSourceEntry,
+};
+use skillharbor_catalog::sync::{apply_sync, plan_sync, SyncOptions};
 use skillharbor_core::hash::hash_directory;
 use skillharbor_core::lock::Scope;
 use skillharbor_core::manifest::{SkillManifest, SKILL_FILE_NAME};
@@ -19,9 +24,7 @@ use skillharbor_index::{
     build_index, full_search, index_status, route, RouteOptions, SearchOptions,
 };
 use skillharbor_install::publish::{publish_skill, registry_list};
-use skillharbor_install::sources::{
-    add_source, default_registry_root, fetch_with_sources, load_sources, remove_source,
-};
+use skillharbor_install::sources::{default_registry_root, fetch_with_sources, load_sources};
 use skillharbor_install::{install_prepared, list_installed, uninstall_skill, InstallOptions};
 use skillharbor_mcp::{serve_stdio, ServerConfig};
 use skillharbor_store::ledger::{summarize, why, Event, Ledger};
@@ -211,10 +214,23 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Manage named skill sources
+    /// Manage aggregation sources in a harbor central repo (sources.yaml)
     Source {
         #[command(subcommand)]
         action: SourceAction,
+    },
+    /// Aggregate sources into the catalog (plan by default; --apply writes catalog/)
+    Sync {
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        #[arg(long)]
+        apply: bool,
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long)]
+        offline: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Publish an audited skill to the private registry
     Publish {
@@ -375,19 +391,37 @@ enum RegistryAction {
 
 #[derive(Subcommand)]
 enum SourceAction {
-    /// List configured sources
+    /// List sources in sources.yaml
     List {
+        #[arg(long)]
+        repo: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
-    /// Add or replace a named source (kind: local|github|skills-sh|private)
+    /// Add or replace a source (kind: dir|github)
     Add {
         name: String,
         kind: String,
         location: String,
+        #[arg(long)]
+        subpath: Option<String>,
+        #[arg(long, default_value = "main")]
+        branch: String,
+        #[arg(long, default_value = "org")]
+        visibility: String,
+        #[arg(long)]
+        team: Option<String>,
+        #[arg(long, default_value = "commit")]
+        on_change: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
     },
-    /// Remove a named source
-    Remove { name: String },
+    /// Remove a source
+    Remove {
+        name: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -473,6 +507,13 @@ pub fn run() -> ExitCode {
         Cmd::Replay { json } => cmd_replay(json),
         Cmd::Trace { id, json } => cmd_trace(&id, json),
         Cmd::Source { action } => cmd_source(action),
+        Cmd::Sync {
+            repo,
+            apply,
+            source,
+            offline,
+            json,
+        } => cmd_sync(repo, apply, source, offline, json),
         Cmd::Publish {
             path,
             registry,
@@ -1658,21 +1699,40 @@ fn cmd_registry(action: RegistryAction) -> Result<(), String> {
     }
 }
 
+fn resolve_repo(repo: Option<PathBuf>) -> Result<PathBuf, String> {
+    match repo {
+        Some(r) => Ok(r),
+        None => std::env::current_dir().map_err(|e| format!("cannot resolve cwd: {e}")),
+    }
+}
+
 fn cmd_source(action: SourceAction) -> Result<(), String> {
-    let path = paths::skillharbor_home().join("sources.json");
     match action {
-        SourceAction::List { json } => {
-            let cfg = load_sources(&path).map_err(|e| e.to_string())?;
+        SourceAction::List { repo, json } => {
+            let repo = resolve_repo(repo)?;
+            let cfg =
+                catalog_load_sources(&repo.join("sources.yaml")).map_err(|e| e.to_string())?;
             if json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?
                 );
             } else if cfg.sources.is_empty() {
-                println!("no sources configured");
+                println!(
+                    "no sources configured in {}",
+                    repo.join("sources.yaml").display()
+                );
             } else {
-                for e in &cfg.sources {
-                    println!("{}\t{}\t{}", e.name, e.kind, e.location);
+                for s in &cfg.sources {
+                    println!(
+                        "{}\t{}\t{}\tsubpath={}\tvisibility={}\ton_change={}",
+                        s.name,
+                        s.kind,
+                        s.location,
+                        s.subpath.clone().unwrap_or_default(),
+                        s.visibility,
+                        s.on_change
+                    );
                 }
             }
             Ok(())
@@ -1681,34 +1741,92 @@ fn cmd_source(action: SourceAction) -> Result<(), String> {
             name,
             kind,
             location,
+            subpath,
+            branch,
+            visibility,
+            team,
+            on_change,
+            repo,
         } => {
-            let entry = add_source(&path, &name, &kind, &location).map_err(|e| e.to_string())?;
-            open_ledger()
-                .append(
-                    "source",
-                    "cli",
-                    Some(&entry.name),
-                    serde_json::json!({"action": "add", "kind": entry.kind, "location": entry.location}),
-                )
-                .ok();
+            let repo = resolve_repo(repo)?;
+            let entry = CatalogSourceEntry {
+                name,
+                kind,
+                location,
+                subpath,
+                branch,
+                visibility,
+                team,
+                on_change,
+            };
+            let saved =
+                catalog_add_source(&repo.join("sources.yaml"), entry).map_err(|e| e.to_string())?;
             println!(
-                "source {} ({}) -> {}",
-                entry.name, entry.kind, entry.location
+                "source {} ({} {}) -> {}",
+                saved.name,
+                saved.kind,
+                saved.location,
+                repo.join("sources.yaml").display()
             );
             Ok(())
         }
-        SourceAction::Remove { name } => {
-            let entry = remove_source(&path, &name).map_err(|e| e.to_string())?;
-            open_ledger()
-                .append(
-                    "source",
-                    "cli",
-                    Some(&entry.name),
-                    serde_json::json!({"action": "remove"}),
-                )
-                .ok();
-            println!("removed source {}", entry.name);
+        SourceAction::Remove { name, repo } => {
+            let repo = resolve_repo(repo)?;
+            let removed = catalog_remove_source(&repo.join("sources.yaml"), &name)
+                .map_err(|e| e.to_string())?;
+            println!("removed source {}", removed.name);
             Ok(())
         }
     }
+}
+
+fn cmd_sync(
+    repo: Option<PathBuf>,
+    apply: bool,
+    source: Option<String>,
+    offline: bool,
+    json: bool,
+) -> Result<(), String> {
+    let repo = resolve_repo(repo)?;
+    let cfg = catalog_load_sources(&repo.join("sources.yaml")).map_err(|e| e.to_string())?;
+    let mut opts = SyncOptions::new(repo.clone());
+    opts.source_filter = source;
+    opts.offline = offline;
+    opts.github_token = std::env::var("GITHUB_TOKEN").ok().filter(|s| !s.is_empty());
+    let plan = plan_sync(&cfg, &opts).map_err(|e| e.to_string())?;
+    let stats = if apply {
+        Some(apply_sync(&cfg, &plan, &opts).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    if json {
+        let out = serde_json::json!({"plan": plan, "applied": stats});
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
+    } else {
+        let changed = plan
+            .changes
+            .iter()
+            .filter(|c| c.kind != "unchanged")
+            .count();
+        println!(
+            "sync plan: {} changes ({} total), {} sources skipped, {} conflicts",
+            changed,
+            plan.changes.len(),
+            plan.skipped_sources.len(),
+            plan.conflicts.len()
+        );
+        for c in plan.changes.iter().filter(|c| c.kind != "unchanged") {
+            println!("  {}\t{}\t{}\t{}", c.kind, c.source, c.name, c.diff_summary);
+        }
+        if let Some(s) = stats {
+            println!(
+                "applied: +{} ~{} renamed {} -{} conflicts {} (manifest {} entries)",
+                s.added, s.changed, s.renamed, s.removed, s.conflicts, s.manifest_entries
+            );
+        }
+    }
+    Ok(())
 }

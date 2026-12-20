@@ -9,6 +9,7 @@ description = "Agent skill harbor: aggregate, normalize, route and deploy Agent 
 
 [dependencies]
 skillharbor-core = { path = "../skillharbor-core" }
+skillharbor-catalog = { path = "../skillharbor-catalog" }
 skillharbor-format = { path = "../skillharbor-format" }
 skillharbor-install = { path = "../skillharbor-install" }
 skillharbor-audit = { path = "../skillharbor-audit" }
