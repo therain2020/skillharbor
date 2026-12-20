@@ -2,6 +2,11 @@
 
 All notable changes to `skillharbor` are documented here. Versions increment by 0.0.1 from 0.0.1.
 
+## 0.0.7 — 2026-12-20
+
+- Catalog retrieval wired: `harbor search|route --repo <dir>` resolves `<repo>/catalog/_index/tantivy`; `harbor index build --root <repo>/catalog --index-dir <repo>/catalog/_index/tantivy` builds it.
+- Eval on the 4-skill catalog (12 tasks): Hit@1 **0.917**, Hit@k **1.000**, recall **1.000**, p50 7.27 ms, mean 135.9 tokens (budget 300, debug).
+
 ## 0.0.6 — 2026-12-20
 
 - `harbor init [<dir>] [--force]` scaffolds a harbor central repository: `sources.yaml`, `catalog/_index/.gitkeep`, `overrides.yaml`, `scenarios.yaml`, `.github/workflows/{sync,pages}.yml`, `.github/ISSUE_TEMPLATE/skill-gap.yml`, README, `.gitignore`.

@@ -155,6 +155,9 @@ enum Cmd {
         k: usize,
         #[arg(long)]
         index_dir: Option<PathBuf>,
+        /// Harbor central repo root; uses <repo>/catalog/_index/tantivy
+        #[arg(long)]
+        repo: Option<PathBuf>,
         /// Disable the dense (embedding) half of hybrid retrieval
         #[arg(long)]
         no_dense: bool,
@@ -173,6 +176,9 @@ enum Cmd {
         budget: usize,
         #[arg(long)]
         index_dir: Option<PathBuf>,
+        /// Harbor central repo root; uses <repo>/catalog/_index/tantivy
+        #[arg(long)]
+        repo: Option<PathBuf>,
         #[arg(long)]
         no_dense: bool,
         #[arg(long)]
@@ -492,19 +498,23 @@ pub fn run() -> ExitCode {
             query,
             k,
             index_dir,
+            repo,
             no_dense,
             no_rerank,
             json,
-        } => cmd_search(&query, k, index_dir, no_dense, no_rerank, json),
+        } => cmd_search(&query, k, index_dir, repo, no_dense, no_rerank, json),
         Cmd::Route {
             query,
             k,
             budget,
             index_dir,
+            repo,
             no_dense,
             no_rerank,
             json,
-        } => cmd_route(&query, k, budget, index_dir, no_dense, no_rerank, json),
+        } => cmd_route(
+            &query, k, budget, index_dir, repo, no_dense, no_rerank, json,
+        ),
         Cmd::Serve {
             root,
             index_dir,
@@ -949,15 +959,24 @@ fn cmd_index(action: IndexAction) -> Result<(), String> {
     }
 }
 
+fn catalog_index_dir(repo: &Path) -> PathBuf {
+    repo.join("catalog").join("_index").join("tantivy")
+}
+
 fn cmd_search(
     query: &str,
     k: usize,
     index_dir: Option<PathBuf>,
+    repo: Option<PathBuf>,
     no_dense: bool,
     no_rerank: bool,
     json: bool,
 ) -> Result<(), String> {
-    let idx = index_dir.unwrap_or_else(paths::index_dir);
+    let idx = match (repo, index_dir) {
+        (Some(r), _) => catalog_index_dir(&r),
+        (None, Some(i)) => i,
+        (None, None) => paths::index_dir(),
+    };
     let opts = SearchOptions {
         k,
         use_dense: !no_dense,
@@ -997,11 +1016,16 @@ fn cmd_route(
     k: usize,
     budget: usize,
     index_dir: Option<PathBuf>,
+    repo: Option<PathBuf>,
     no_dense: bool,
     no_rerank: bool,
     json: bool,
 ) -> Result<(), String> {
-    let idx = index_dir.unwrap_or_else(paths::index_dir);
+    let idx = match (repo, index_dir) {
+        (Some(r), _) => catalog_index_dir(&r),
+        (None, Some(i)) => i,
+        (None, None) => paths::index_dir(),
+    };
     let opts = RouteOptions {
         k,
         token_budget: budget,
