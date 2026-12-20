@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and publish (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: harbor-linux-x64
+          - os: macos-latest
+            asset: harbor-macos-x64
+          - os: windows-latest
+            asset: harbor-windows-x64.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --release -p skillharbor
+      - name: Stage asset
+        shell: bash
+        run: |
+          if [ -f target/release/harbor ]; then
+            cp target/release/harbor "${{ matrix.asset }}"
+          else
+            cp target/release/harbor.exe "${{ matrix.asset }}"
+          fi
+          ls -l "${{ matrix.asset }}"
+      - name: Upload to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
+          gh release upload "$TAG" "${{ matrix.asset }}" --clobber
