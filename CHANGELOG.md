@@ -2,6 +2,11 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.14 — 2026-12-20
+
+- ed25519 signing: `skilld keygen`, `skilld sign <dir> [--key-file]`, `skilld trust add|list`, `skilld verify <dir> [--pubkey]`.
+- Signatures bind name + content hash + source; tampered content is rejected on verify; trusted-key store at `~/.skilld/trusted_keys.json`.
+
 ## 0.0.13 — 2026-12-20
 
 - Private registry + publish: `skilld publish <dir> [--registry]` (refuses non-allow audit verdicts), `skilld registry list`; private registry dir layout `skills/<name>` + `index.json`.

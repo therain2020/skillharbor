@@ -8,6 +8,7 @@ use skilld_core::hash::hash_directory;
 use skilld_core::lock::Scope;
 use skilld_core::manifest::{SkillManifest, SKILL_FILE_NAME};
 use skilld_core::paths::{self, Agent};
+use skilld_core::source::SourceRef;
 use skilld_index::embed::{build_vectors, ApiEmbedder, CachedEmbedder, Embedder};
 use skilld_index::{build_index, full_search, index_status, route, RouteOptions, SearchOptions};
 use skilld_install::publish::{publish_skill, registry_list};
@@ -21,6 +22,9 @@ use skilld_store::ledger::{summarize, why, Event, Ledger};
 use skilld_store::policy::{
     evaluate, is_approved, load_policy, record_approval, save_policy, trust_tier_for,
     PolicyDecision, PolicyInput,
+};
+use skilld_store::sign::{
+    add_trusted_key, load_trusted_keys, signing_payload, verify_base64, verify_trusted, KeyPair,
 };
 
 #[derive(Parser)]
@@ -222,6 +226,49 @@ enum Cmd {
         #[command(subcommand)]
         action: RegistryAction,
     },
+    /// Generate an ed25519 signing keypair (secret written to a file)
+    Keygen {
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sign a skill directory: writes `<dir>.sig` JSON next to it
+    Sign {
+        path: PathBuf,
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage trusted signing keys
+    Trust {
+        #[command(subcommand)]
+        action: TrustAction,
+    },
+    /// Verify a skill directory against its signature
+    Verify {
+        path: PathBuf,
+        #[arg(long)]
+        sig: Option<PathBuf>,
+        #[arg(long)]
+        pubkey: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum TrustAction {
+    /// Trust a publisher public key
+    Add { name: String, public_key: String },
+    /// List trusted keys
+    List {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -358,6 +405,20 @@ fn main() -> ExitCode {
             json,
         } => cmd_publish(&path, registry, json),
         Cmd::Registry { action } => cmd_registry(action),
+        Cmd::Keygen { out, json } => cmd_keygen(out, json),
+        Cmd::Sign {
+            path,
+            key_file,
+            out,
+            json,
+        } => cmd_sign(&path, key_file, out, json),
+        Cmd::Trust { action } => cmd_trust(action),
+        Cmd::Verify {
+            path,
+            sig,
+            pubkey,
+            json,
+        } => cmd_verify(&path, sig, pubkey.as_deref(), json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -960,6 +1021,197 @@ fn cmd_trace(id: &str, json: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("event not found: {id}"))?;
     print_events(std::slice::from_ref(&event), json)
+}
+
+fn cmd_keygen(out: Option<PathBuf>, json: bool) -> Result<(), String> {
+    let out = out.unwrap_or_else(|| paths::skilld_home().join("keys").join("default.key"));
+    if out.exists() {
+        return Err(format!("key file already exists: {}", out.display()));
+    }
+    let kp = KeyPair::generate();
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&out, kp.secret_base64()).map_err(|e| e.to_string())?;
+    if json {
+        let o = serde_json::json!({
+            "key_file": out.to_string_lossy(),
+            "public_key": kp.public_base64(),
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&o).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("key file: {}", out.display());
+        println!("public key: {}", kp.public_base64());
+    }
+    Ok(())
+}
+
+fn read_signing_key(key_file: Option<PathBuf>) -> Result<KeyPair, String> {
+    let secret = match key_file {
+        Some(f) => std::fs::read_to_string(&f)
+            .map_err(|e| format!("cannot read key file {}: {e}", f.display()))?
+            .trim()
+            .to_string(),
+        None => std::env::var("SKILLD_SIGNING_KEY")
+            .map_err(|_| "no signing key: pass --key-file or set SKILLD_SIGNING_KEY".to_string())?,
+    };
+    KeyPair::from_secret_base64(secret.trim()).map_err(|e| e.to_string())
+}
+
+fn cmd_sign(
+    path: &Path,
+    key_file: Option<PathBuf>,
+    out: Option<PathBuf>,
+    json: bool,
+) -> Result<(), String> {
+    let kp = read_signing_key(key_file)?;
+    let manifest = SkillManifest::from_path(path).map_err(|e| e.to_string())?;
+    let dir = if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent().unwrap_or(path).to_path_buf()
+    };
+    let content_hash = hash_directory(&dir).map_err(|e| e.to_string())?;
+    let source = SourceRef::Local {
+        path: dir.to_string_lossy().to_string(),
+    };
+    let payload = signing_payload(&manifest.name, &content_hash, &source);
+    let signature = kp.sign_base64(&payload);
+    let out_path = out.unwrap_or_else(|| PathBuf::from(format!("{}.sig", dir.display())));
+    let sig_doc = serde_json::json!({
+        "name": manifest.name,
+        "content_hash": content_hash,
+        "source": source,
+        "public_key": kp.public_base64(),
+        "signature": signature,
+    });
+    std::fs::write(
+        &out_path,
+        serde_json::to_string_pretty(&sig_doc).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    open_ledger()
+        .append(
+            "sign",
+            "cli",
+            Some(&manifest.name),
+            serde_json::json!({"content_hash": content_hash, "sig_file": out_path.to_string_lossy()}),
+        )
+        .ok();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&sig_doc).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "signed {} ({}) -> {}",
+            manifest.name,
+            content_hash,
+            out_path.display()
+        );
+    }
+    Ok(())
+}
+
+fn cmd_trust(action: TrustAction) -> Result<(), String> {
+    let path = paths::trusted_keys_path();
+    match action {
+        TrustAction::Add { name, public_key } => {
+            add_trusted_key(&path, &name, &public_key).map_err(|e| e.to_string())?;
+            println!("trusted key {} ({})", name, public_key);
+            Ok(())
+        }
+        TrustAction::List { json } => {
+            let keys = load_trusted_keys(&path).map_err(|e| e.to_string())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&keys).map_err(|e| e.to_string())?
+                );
+            } else if keys.keys.is_empty() {
+                println!("no trusted keys");
+            } else {
+                for k in &keys.keys {
+                    println!("{}\t{}\t{}", k.name, k.public_key, k.added_at);
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn cmd_verify(
+    path: &Path,
+    sig: Option<PathBuf>,
+    pubkey: Option<&str>,
+    json: bool,
+) -> Result<(), String> {
+    let dir = if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent().unwrap_or(path).to_path_buf()
+    };
+    let sig_path = sig.unwrap_or_else(|| PathBuf::from(format!("{}.sig", dir.display())));
+    let text = std::fs::read_to_string(&sig_path)
+        .map_err(|e| format!("cannot read signature {}: {e}", sig_path.display()))?;
+    let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let name = doc["name"]
+        .as_str()
+        .ok_or("signature missing name")?
+        .to_string();
+    let signed_hash = doc["content_hash"]
+        .as_str()
+        .ok_or("signature missing content_hash")?
+        .to_string();
+    let source: SourceRef = serde_json::from_value(doc["source"].clone())
+        .map_err(|e| format!("invalid source in signature: {e}"))?;
+    let signature = doc["signature"]
+        .as_str()
+        .ok_or("signature missing signature")?
+        .to_string();
+    let content_hash = hash_directory(&dir).map_err(|e| e.to_string())?;
+    if content_hash != signed_hash {
+        return Err(format!(
+            "content hash mismatch: signed {signed_hash}, actual {content_hash}"
+        ));
+    }
+    let payload = signing_payload(&name, &content_hash, &source);
+    let verified_by = match pubkey {
+        Some(pk) => {
+            if verify_base64(pk, &payload, &signature) {
+                Some("explicit public key".to_string())
+            } else {
+                None
+            }
+        }
+        None => {
+            let keys = load_trusted_keys(&paths::trusted_keys_path()).map_err(|e| e.to_string())?;
+            verify_trusted(&keys, &name, &content_hash, &source, &signature)
+        }
+    };
+    match verified_by {
+        Some(signer) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "verified": true,
+                        "name": name,
+                        "content_hash": content_hash,
+                        "signer": signer,
+                    })
+                );
+            } else {
+                println!("verified {} ({}) by {}", name, content_hash, signer);
+            }
+            Ok(())
+        }
+        None => Err(format!("signature verification failed for {name}")),
+    }
 }
 
 fn cmd_publish(path: &Path, registry: Option<PathBuf>, json: bool) -> Result<(), String> {
