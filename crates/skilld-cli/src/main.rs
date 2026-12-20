@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use skilld_audit::llm::{audit_dir_with_llm, LlmAuditor};
+use skilld_audit::permissions::{audit_dir_with_permissions, check_permissions};
 use skilld_audit::scan::{audit_dir, quarantine};
 use skilld_audit::Decision;
 use skilld_core::hash::hash_directory;
@@ -126,6 +127,15 @@ enum Cmd {
         /// Also run the optional LLM-assisted audit (SKILLD_LLM_AUDIT_URL)
         #[arg(long)]
         llm: bool,
+        /// Also enforce the declared permissions manifest (network/exec/fs)
+        #[arg(long)]
+        permissions: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show declared permissions and static permission violations
+    Permissions {
+        path: PathBuf,
         #[arg(long)]
         json: bool,
     },
@@ -368,7 +378,13 @@ fn main() -> ExitCode {
             json,
         } => cmd_uninstall(&name, scope.into(), root, json),
         Cmd::List { root, json } => cmd_list(root, json),
-        Cmd::Audit { path, llm, json } => cmd_audit(&path, llm, json),
+        Cmd::Audit {
+            path,
+            llm,
+            permissions,
+            json,
+        } => cmd_audit(&path, llm, permissions, json),
+        Cmd::Permissions { path, json } => cmd_permissions(&path, json),
         Cmd::Quarantine { path, json } => cmd_quarantine(&path, json),
         Cmd::Index { action } => cmd_index(action),
         Cmd::Search {
@@ -710,7 +726,7 @@ fn cmd_list(root: Option<PathBuf>, json: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_audit(path: &Path, llm: bool, json: bool) -> Result<(), String> {
+fn cmd_audit(path: &Path, llm: bool, permissions: bool, json: bool) -> Result<(), String> {
     let verdict = if llm {
         let auditor =
             LlmAuditor::from_env().ok_or_else(|| "SKILLD_LLM_AUDIT_URL is not set".to_string())?;
@@ -718,6 +734,8 @@ fn cmd_audit(path: &Path, llm: bool, json: bool) -> Result<(), String> {
         let (verdict, _llm) =
             audit_dir_with_llm(path, &auditor, Some(&cache_dir)).map_err(|e| e.to_string())?;
         verdict
+    } else if permissions {
+        audit_dir_with_permissions(path).map_err(|e| e.to_string())?
     } else {
         audit_dir(path).map_err(|e| e.to_string())?
     };
@@ -759,6 +777,29 @@ fn cmd_audit(path: &Path, llm: bool, json: bool) -> Result<(), String> {
                 f.category,
                 f.excerpt
             );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_permissions(path: &Path, json: bool) -> Result<(), String> {
+    let check = check_permissions(path).map_err(|e| e.to_string())?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&check).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "declared: network={} exec={:?} fs={:?}",
+            check.declared.network, check.declared.exec, check.declared.fs
+        );
+        if check.violations.is_empty() {
+            println!("no permission violations");
+        } else {
+            for v in &check.violations {
+                println!("[{}] {} — {}", v.rule_id, v.file, v.message);
+            }
         }
     }
     Ok(())

@@ -2,6 +2,10 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.16 — 2026-12-20
+
+- Permission manifest enforcement: `skilld permissions <dir>` (declared network/exec/fs vs static usage violations); `skilld audit --permissions` upgrades violations to High findings (warn/approval).
+
 ## 0.0.15 — 2026-12-20
 
 - Optional LLM-assisted audit for natural-language prompt injection (`skilld audit --llm`, env `SKILLD_LLM_AUDIT_URL/KEY/MODEL`): OpenAI-compatible, cached, 15s timeout, falls back to static verdict on failure; LLM can never downgrade a static deny.
