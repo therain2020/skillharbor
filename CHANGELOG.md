@@ -2,6 +2,11 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.13 — 2026-12-20
+
+- Private registry + publish: `skilld publish <dir> [--registry]` (refuses non-allow audit verdicts), `skilld registry list`; private registry dir layout `skills/<name>` + `index.json`.
+- `private:<name>` installs get the `private` trust tier and auto-install under default policy.
+
 ## 0.0.12 — 2026-12-20
 
 - Multi-source adapters: `skills-sh:owner/repo#<skill>`, `private:<name>`, `src:<source>/<skill>` and named sources config (`sources.json`).

@@ -10,6 +10,7 @@ use skilld_core::manifest::{SkillManifest, SKILL_FILE_NAME};
 use skilld_core::paths::{self, Agent};
 use skilld_index::embed::{build_vectors, ApiEmbedder, CachedEmbedder, Embedder};
 use skilld_index::{build_index, full_search, index_status, route, RouteOptions, SearchOptions};
+use skilld_install::publish::{publish_skill, registry_list};
 use skilld_install::sources::{
     add_source, default_registry_root, fetch_with_sources, load_sources, remove_source,
     source_ref_is_private,
@@ -208,6 +209,30 @@ enum Cmd {
         #[command(subcommand)]
         action: SourceAction,
     },
+    /// Publish an audited skill to the private registry
+    Publish {
+        path: PathBuf,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect the private registry
+    Registry {
+        #[command(subcommand)]
+        action: RegistryAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum RegistryAction {
+    /// List skills published in the private registry
+    List {
+        #[arg(long)]
+        registry: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -327,6 +352,12 @@ fn main() -> ExitCode {
         Cmd::Trace { id, json } => cmd_trace(&id, json),
         Cmd::Policy { action } => cmd_policy(action),
         Cmd::Source { action } => cmd_source(action),
+        Cmd::Publish {
+            path,
+            registry,
+            json,
+        } => cmd_publish(&path, registry, json),
+        Cmd::Registry { action } => cmd_registry(action),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -929,6 +960,77 @@ fn cmd_trace(id: &str, json: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("event not found: {id}"))?;
     print_events(std::slice::from_ref(&event), json)
+}
+
+fn cmd_publish(path: &Path, registry: Option<PathBuf>, json: bool) -> Result<(), String> {
+    let verdict = audit_dir(path).map_err(|e| e.to_string())?;
+    let decision = match verdict.decision {
+        Decision::Allow => "allow",
+        Decision::Warn => "warn",
+        Decision::Deny => "deny",
+    };
+    if verdict.decision != Decision::Allow {
+        return Err(format!(
+            "refusing to publish: audit verdict is {decision} (score {})",
+            verdict.score
+        ));
+    }
+    let reg = registry.unwrap_or_else(default_registry_root);
+    let entry = publish_skill(path, &reg).map_err(|e| e.to_string())?;
+    open_ledger()
+        .append(
+            "publish",
+            "cli",
+            Some(&entry.name),
+            serde_json::json!({
+                "registry": reg.to_string_lossy(),
+                "content_hash": entry.content_hash,
+                "version": entry.version,
+            }),
+        )
+        .ok();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&entry).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "published {} ({}) -> {}",
+            entry.name,
+            entry.content_hash,
+            reg.display()
+        );
+    }
+    Ok(())
+}
+
+fn cmd_registry(action: RegistryAction) -> Result<(), String> {
+    match action {
+        RegistryAction::List { registry, json } => {
+            let reg = registry.unwrap_or_else(default_registry_root);
+            let index = registry_list(&reg).map_err(|e| e.to_string())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&index).map_err(|e| e.to_string())?
+                );
+            } else if index.skills.is_empty() {
+                println!("registry is empty ({})", reg.display());
+            } else {
+                for s in &index.skills {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        s.name,
+                        s.version.clone().unwrap_or_default(),
+                        s.content_hash,
+                        s.published_at
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 fn cmd_source(action: SourceAction) -> Result<(), String> {
