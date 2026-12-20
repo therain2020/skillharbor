@@ -14,6 +14,7 @@ use skilld_install::{
     fetch_skill, install_prepared, list_installed, uninstall_skill, InstallOptions, InstallSource,
 };
 use skilld_mcp::{serve_stdio, ServerConfig};
+use skilld_store::ledger::{summarize, why, Event, Ledger};
 use skilld_store::policy::{
     evaluate, is_approved, load_policy, record_approval, trust_tier_for, PolicyDecision,
     PolicyInput,
@@ -169,6 +170,32 @@ enum Cmd {
         #[arg(long)]
         home: Option<PathBuf>,
     },
+    /// Show the human-readable timeline of recorded actions (god view)
+    Timeline {
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Explain why skilld did something (matches skill name or event id)
+    Why {
+        query: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Replay all recorded events
+    Replay {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one recorded event by id
+    Trace {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -244,6 +271,14 @@ fn main() -> ExitCode {
             index_dir,
             home,
         } => cmd_serve(root, index_dir, home),
+        Cmd::Timeline {
+            subject,
+            limit,
+            json,
+        } => cmd_timeline(subject.as_deref(), limit, json),
+        Cmd::Why { query, json } => cmd_why(&query, json),
+        Cmd::Replay { json } => cmd_replay(json),
+        Cmd::Trace { id, json } => cmd_trace(&id, json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -347,7 +382,22 @@ fn cmd_install(
     let decision = evaluate(&policy, &input);
     let approvals_path = paths::skilld_home().join("approvals.json");
     let policy_reason = match &decision {
-        PolicyDecision::Deny { reason } => return Err(format!("denied: {reason}")),
+        PolicyDecision::Deny { reason } => {
+            open_ledger()
+                .append(
+                    "deny",
+                    "cli",
+                    Some(&fetched.manifest.name),
+                    serde_json::json!({
+                        "source": source,
+                        "reason": reason,
+                        "audit": audit_decision,
+                        "content_hash": fetched.content_hash,
+                    }),
+                )
+                .ok();
+            return Err(format!("denied: {reason}"));
+        }
         PolicyDecision::RequireApproval { reason } => {
             let approved = is_approved(
                 &approvals_path,
@@ -358,6 +408,19 @@ fn cmd_install(
             if approved {
                 "approved by human".to_string()
             } else {
+                open_ledger()
+                    .append(
+                        "policy",
+                        "cli",
+                        Some(&fetched.manifest.name),
+                        serde_json::json!({
+                            "decision": "require_approval",
+                            "reason": reason,
+                            "source": source,
+                            "content_hash": fetched.content_hash,
+                        }),
+                    )
+                    .ok();
                 return Err(format!(
                     "approval required: {reason}\nrun: skilld approve {} {}",
                     fetched.manifest.name, fetched.content_hash
@@ -376,6 +439,21 @@ fn cmd_install(
         },
     )
     .map_err(|e| e.to_string())?;
+    open_ledger()
+        .append(
+            "install",
+            "cli",
+            Some(&res.name),
+            serde_json::json!({
+                "source": source,
+                "content_hash": res.content_hash,
+                "installed_paths": res.installed_paths.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>(),
+                "audit": audit_decision,
+                "policy": policy_reason,
+                "replaced": res.replaced,
+            }),
+        )
+        .ok();
     if json {
         let out = serde_json::json!({
             "name": res.name,
@@ -431,6 +509,17 @@ fn cmd_uninstall(
 ) -> Result<(), String> {
     let root = resolve_root(root, scope)?;
     let removed = uninstall_skill(name, &root, scope).map_err(|e| e.to_string())?;
+    open_ledger()
+        .append(
+            "uninstall",
+            "cli",
+            Some(name),
+            serde_json::json!({
+                "installed_path": removed.installed_path,
+                "content_hash": removed.content_hash,
+            }),
+        )
+        .ok();
     if json {
         println!(
             "{}",
@@ -476,6 +565,19 @@ fn cmd_audit(path: &Path, json: bool) -> Result<(), String> {
         Decision::Warn => "warn",
         Decision::Deny => "deny",
     };
+    open_ledger()
+        .append(
+            "audit",
+            "cli",
+            None,
+            serde_json::json!({
+                "path": path.to_string_lossy(),
+                "decision": decision,
+                "score": verdict.score,
+                "findings": verdict.findings.len(),
+            }),
+        )
+        .ok();
     if json {
         println!(
             "{}",
@@ -504,6 +606,18 @@ fn cmd_audit(path: &Path, json: bool) -> Result<(), String> {
 fn cmd_quarantine(path: &Path, json: bool) -> Result<(), String> {
     let verdict = audit_dir(path).map_err(|e| e.to_string())?;
     let dest = quarantine(path, &paths::quarantine_dir()).map_err(|e| e.to_string())?;
+    open_ledger()
+        .append(
+            "quarantine",
+            "cli",
+            None,
+            serde_json::json!({
+                "path": path.to_string_lossy(),
+                "destination": dest.to_string_lossy(),
+                "decision": verdict.decision,
+            }),
+        )
+        .ok();
     if json {
         let out = serde_json::json!({
             "quarantined_to": dest.to_string_lossy(),
@@ -596,6 +710,18 @@ fn cmd_search(
         use_rerank: !no_rerank,
     };
     let hits = full_search(&idx, query, &opts).map_err(|e| e.to_string())?;
+    open_ledger()
+        .append(
+            "search",
+            "cli",
+            None,
+            serde_json::json!({
+                "query": query,
+                "k": k,
+                "results": hits.iter().map(|h| h.name.clone()).collect::<Vec<_>>(),
+            }),
+        )
+        .ok();
     if json {
         println!(
             "{}",
@@ -629,6 +755,20 @@ fn cmd_route(
         use_rerank: !no_rerank,
     };
     let res = route(&idx, query, &opts).map_err(|e| e.to_string())?;
+    open_ledger()
+        .append(
+            "route",
+            "cli",
+            None,
+            serde_json::json!({
+                "query": query,
+                "k": k,
+                "budget": budget,
+                "tokens": res.estimated_tokens,
+                "results": res.skills.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+            }),
+        )
+        .ok();
     if json {
         println!(
             "{}",
@@ -666,4 +806,71 @@ fn cmd_serve(
     }
     let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     rt.block_on(serve_stdio(cfg)).map_err(|e| e.to_string())
+}
+
+fn open_ledger() -> Ledger {
+    Ledger::new(paths::ledger_file())
+}
+
+fn print_events(events: &[Event], json: bool) -> Result<(), String> {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(events).map_err(|e| e.to_string())?
+        );
+    } else {
+        for e in events {
+            println!(
+                "{}\t{}\t{}\t{}",
+                e.ts,
+                e.kind,
+                e.subject.clone().unwrap_or_default(),
+                summarize(e)
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_timeline(subject: Option<&str>, limit: usize, json: bool) -> Result<(), String> {
+    let all = open_ledger().read_all().map_err(|e| e.to_string())?;
+    let mut events: Vec<Event> = match subject {
+        Some(s) => all
+            .into_iter()
+            .filter(|e| {
+                e.subject
+                    .as_deref()
+                    .map(|x| x.eq_ignore_ascii_case(s))
+                    .unwrap_or(false)
+            })
+            .collect(),
+        None => all,
+    };
+    if events.len() > limit {
+        events = events[events.len() - limit..].to_vec();
+    }
+    print_events(&events, json)
+}
+
+fn cmd_why(query: &str, json: bool) -> Result<(), String> {
+    let all = open_ledger().read_all().map_err(|e| e.to_string())?;
+    let events = why(&all, query);
+    if events.is_empty() && !json {
+        println!("no events match `{query}`");
+        return Ok(());
+    }
+    print_events(&events, json)
+}
+
+fn cmd_replay(json: bool) -> Result<(), String> {
+    let all = open_ledger().read_all().map_err(|e| e.to_string())?;
+    print_events(&all, json)
+}
+
+fn cmd_trace(id: &str, json: bool) -> Result<(), String> {
+    let event = open_ledger()
+        .find(id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("event not found: {id}"))?;
+    print_events(std::slice::from_ref(&event), json)
 }

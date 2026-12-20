@@ -2,6 +2,11 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.10 — 2026-12-20
+
+- Append-only JSONL event ledger with secret redaction, `trace`/`why`/`replay`; CLI actions (install, deny, policy, audit, search, route, uninstall, quarantine) now record events.
+- CLI: `skilld timeline [--subject] [--limit]`, `skilld why <query>`, `skilld replay`, `skilld trace <id>` (human + `--json`).
+
 ## 0.0.9 — 2026-12-20
 
 - CLI install is now gated: fetch -> audit -> policy -> (approval) -> install; malicious skills are denied, community-tier skills require `skilld approve <name> <hash>`.
