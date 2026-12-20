@@ -28,6 +28,7 @@ use skillharbor_install::publish::{publish_skill, registry_list};
 use skillharbor_install::sources::{default_registry_root, fetch_with_sources, load_sources};
 use skillharbor_install::{install_prepared, list_installed, uninstall_skill, InstallOptions};
 use skillharbor_mcp::{serve_stdio, ServerConfig};
+use skillharbor_site::write_static_artifacts;
 use skillharbor_store::ledger::{summarize, why, Event, Ledger};
 use skillharbor_store::sign::{
     add_trusted_key, load_trusted_keys, signing_payload, verify_base64, verify_trusted, KeyPair,
@@ -238,6 +239,13 @@ enum Cmd {
         offline: bool,
         #[arg(long)]
         pr_body: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write static search artifacts (catalog/_index/search-index.json, stats.json)
+    StaticIndex {
+        #[arg(long)]
+        repo: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -538,6 +546,7 @@ pub fn run() -> ExitCode {
             json,
         } => cmd_sync(repo, apply, source, offline, pr_body, json),
         Cmd::Init { dir, force, json } => cmd_init(&dir, force, json),
+        Cmd::StaticIndex { repo, json } => cmd_static_index(repo, json),
         Cmd::Publish {
             path,
             registry,
@@ -1735,6 +1744,24 @@ fn cmd_registry(action: RegistryAction) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+fn cmd_static_index(repo: Option<PathBuf>, json: bool) -> Result<(), String> {
+    let repo = resolve_repo(repo)?;
+    let files = write_static_artifacts(&repo).map_err(|e| e.to_string())?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({"files": files}))
+                .map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("wrote {} static search artifacts", files.len());
+        for f in &files {
+            println!("  {f}");
+        }
+    }
+    Ok(())
 }
 
 fn cmd_init(dir: &Path, force: bool, json: bool) -> Result<(), String> {

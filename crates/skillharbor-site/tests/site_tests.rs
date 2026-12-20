@@ -3,8 +3,7 @@ use std::path::Path;
 
 use skillharbor_site::index::{StaticIndex, StaticStats};
 use skillharbor_site::{
-    build_site, build_static_index, load_scenarios, search_static, tokenize,
-    write_static_artifacts,
+    build_site, build_static_index, load_scenarios, search_static, tokenize, write_static_artifacts,
 };
 
 fn write_file(path: &Path, content: &str) {
@@ -167,7 +166,9 @@ fn search_static_ranks_and_respects_k() {
     assert_eq!(search_static(&index, "weekly", 1).len(), 1);
 
     let mut shared = index.clone();
-    shared.terms.insert("shared".to_string(), vec![(0, 1), (1, 1)]);
+    shared
+        .terms
+        .insert("shared".to_string(), vec![(0, 1), (1, 1)]);
     shared.doc_len = vec![2, 2];
     shared.avg_dl = 2.0;
     let one = search_static(&shared, "shared", 1);
@@ -278,7 +279,9 @@ fn build_site_generates_portal_and_doc_pages() {
     assert!(out_dir.join("index.html").is_file());
     assert!(out_dir.join("app.js").is_file());
     assert!(out_dir.join("style.css").is_file());
-    assert!(out_dir.join("skills/weekly-report-writer/index.html").is_file());
+    assert!(out_dir
+        .join("skills/weekly-report-writer/index.html")
+        .is_file());
     assert!(out_dir.join("skills/docx/index.html").is_file());
     assert!(!out_dir.join("skills").join("secret-skill").exists());
     assert!(!out_dir.join("skills").join("old-skill").exists());
@@ -332,17 +335,12 @@ fn build_site_generates_portal_and_doc_pages() {
 #[test]
 fn build_site_uses_site_json_issue_url() {
     let repo = make_repo();
-    write_file(
-        &repo.path().join("site.json"),
-        r#"{"repo": "acme/skills"}"#,
-    );
+    write_file(&repo.path().join("site.json"), r#"{"repo": "acme/skills"}"#);
     let out = tempfile::tempdir().unwrap();
     let stats = build_site(repo.path(), out.path()).unwrap();
     assert_eq!(stats.pages, 3);
     let index_html = fs::read_to_string(out.path().join("index.html")).unwrap();
-    assert!(index_html.contains(
-        "https://github.com/acme/skills/issues/new?template=skill-gap.yml"
-    ));
+    assert!(index_html.contains("https://github.com/acme/skills/issues/new?template=skill-gap.yml"));
     assert!(index_html.contains("__HARBOR_CFG__"));
 }
 

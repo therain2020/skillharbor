@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_yaml_ng::Value;
 use skillharbor_catalog::catalog::{load_manifest, CatalogEntry, CATALOG_DIR};
 use skillharbor_core::now_unix;
-use serde_yaml_ng::Value;
 
 use crate::index::{
     build_index_from_entries, is_indexed, StaticDoc, StaticIndex, SEARCH_INDEX_FILE,
@@ -65,6 +65,7 @@ pub struct Scenario {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[allow(dead_code)]
 struct ScenariosFile {
     #[serde(default)]
     scenarios: Vec<Scenario>,
@@ -232,9 +233,7 @@ fn resolve_issue_url(repo_root: &Path) -> String {
         .map(|s| s.trim_matches('/'))
         .filter(|s| !s.is_empty());
     match repo {
-        Some(repo) => format!(
-            "https://github.com/{repo}/issues/new?template=skill-gap.yml"
-        ),
+        Some(repo) => format!("https://github.com/{repo}/issues/new?template=skill-gap.yml"),
         None => DEFAULT_ISSUE_URL.to_string(),
     }
 }

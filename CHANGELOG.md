@@ -2,6 +2,11 @@
 
 All notable changes to `skillharbor` are documented here. Versions increment by 0.0.1 from 0.0.1.
 
+## 0.0.8 — 2026-12-20
+
+- New `skillharbor-site` crate: tokenizer (ASCII words + CJK chars/bigrams), `StaticIndex` BM25 JSON (`search-index.json`, `stats.json`) and Rust `search_static` mirroring the browser scoring; restricted and deprecated skills excluded.
+- CLI: `harbor static-index --repo <dir>` writes the static artifacts into `catalog/_index/`.
+
 ## 0.0.7 — 2026-12-20
 
 - Catalog retrieval wired: `harbor search|route --repo <dir>` resolves `<repo>/catalog/_index/tantivy`; `harbor index build --root <repo>/catalog --index-dir <repo>/catalog/_index/tantivy` builds it.
