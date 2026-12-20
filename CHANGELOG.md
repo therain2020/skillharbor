@@ -2,6 +2,10 @@
 
 All notable changes to `skillharbor` are documented here. Versions increment by 0.0.1 from 0.0.1.
 
+## 0.0.9 — 2026-12-20
+
+- Pages portal generator: `harbor build-site --repo <dir> [--out site]` writes `index.html`, `app.js` (BM25 search over `search-index.json`), `style.css`, `search-index.json`, and per-skill `skills/<name>/index.html` (source badges, scenarios, escaped SKILL.md body). Smoke: 5 pages / 4 docs on the sample catalog.
+
 ## 0.0.8 — 2026-12-20
 
 - New `skillharbor-site` crate: tokenizer (ASCII words + CJK chars/bigrams), `StaticIndex` BM25 JSON (`search-index.json`, `stats.json`) and Rust `search_static` mirroring the browser scoring; restricted and deprecated skills excluded.

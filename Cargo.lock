@@ -1911,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "clap",
  "serde",
@@ -1933,7 +1933,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-audit"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "regex",
  "reqwest",
@@ -1947,7 +1947,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-bench"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -1959,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-catalog"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "flate2",
  "hex",
@@ -1978,7 +1978,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-core"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "hex",
  "regex",
@@ -1992,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-evolve"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -2004,7 +2004,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-format"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "hex",
  "regex",
@@ -2020,7 +2020,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-index"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "hex",
  "reqwest",
@@ -2036,7 +2036,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-install"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "flate2",
  "reqwest",
@@ -2051,7 +2051,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-mcp"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "rmcp",
  "schemars",
@@ -2069,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-site"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -2083,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-store"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
