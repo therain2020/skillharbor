@@ -2,6 +2,11 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.11 — 2026-12-20
+
+- Policy engine wired into CLI: `skilld policy show [--json]`, `policy allow <name>`, `policy deny <name>`, `policy unallow/undeny`; mutations are recorded in the ledger.
+- Trust tiers (verified/private/community), allowlist/denylist, blocked rules and approval-required severities enforced on install.
+
 ## 0.0.10 — 2026-12-20
 
 - Append-only JSONL event ledger with secret redaction, `trace`/`why`/`replay`; CLI actions (install, deny, policy, audit, search, route, uninstall, quarantine) now record events.

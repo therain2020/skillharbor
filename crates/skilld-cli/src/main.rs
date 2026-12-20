@@ -16,8 +16,8 @@ use skilld_install::{
 use skilld_mcp::{serve_stdio, ServerConfig};
 use skilld_store::ledger::{summarize, why, Event, Ledger};
 use skilld_store::policy::{
-    evaluate, is_approved, load_policy, record_approval, trust_tier_for, PolicyDecision,
-    PolicyInput,
+    evaluate, is_approved, load_policy, record_approval, save_policy, trust_tier_for,
+    PolicyDecision, PolicyInput,
 };
 
 #[derive(Parser)]
@@ -196,6 +196,28 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect or edit the policy config
+    Policy {
+        #[command(subcommand)]
+        action: PolicyAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum PolicyAction {
+    /// Show the current policy
+    Show {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a skill to the allowlist (auto-approve)
+    Allow { name: String },
+    /// Add a skill to the denylist
+    Deny { name: String },
+    /// Remove a skill from the allowlist
+    Unallow { name: String },
+    /// Remove a skill from the denylist
+    Undeny { name: String },
 }
 
 #[derive(Subcommand)]
@@ -279,6 +301,7 @@ fn main() -> ExitCode {
         Cmd::Why { query, json } => cmd_why(&query, json),
         Cmd::Replay { json } => cmd_replay(json),
         Cmd::Trace { id, json } => cmd_trace(&id, json),
+        Cmd::Policy { action } => cmd_policy(action),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -873,4 +896,79 @@ fn cmd_trace(id: &str, json: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("event not found: {id}"))?;
     print_events(std::slice::from_ref(&event), json)
+}
+
+fn cmd_policy(action: PolicyAction) -> Result<(), String> {
+    let path = paths::config_path();
+    match action {
+        PolicyAction::Show { json } => {
+            let policy = load_policy(&path).map_err(|e| e.to_string())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&policy).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("allowlist: {:?}", policy.allowlist);
+                println!("denylist: {:?}", policy.denylist);
+                println!(
+                    "verified_publishers: {:?}",
+                    policy.trust.verified_publishers
+                );
+                println!("auto_install: {:?}", policy.trust.auto_install);
+                println!("require_audit: {}", policy.require_audit);
+                println!("blocked_rules: {:?}", policy.blocked_rules);
+                println!("approval_required: {:?}", policy.approval_required);
+            }
+            Ok(())
+        }
+        PolicyAction::Allow { name } => {
+            let mut policy = load_policy(&path).map_err(|e| e.to_string())?;
+            if !policy.allowlist.contains(&name) {
+                policy.allowlist.push(name.clone());
+                save_policy(&path, &policy).map_err(|e| e.to_string())?;
+            }
+            open_ledger()
+                .append(
+                    "policy",
+                    "cli",
+                    Some(&name),
+                    serde_json::json!({"action": "allow"}),
+                )
+                .ok();
+            println!("allowlisted {name}");
+            Ok(())
+        }
+        PolicyAction::Deny { name } => {
+            let mut policy = load_policy(&path).map_err(|e| e.to_string())?;
+            if !policy.denylist.contains(&name) {
+                policy.denylist.push(name.clone());
+                save_policy(&path, &policy).map_err(|e| e.to_string())?;
+            }
+            open_ledger()
+                .append(
+                    "policy",
+                    "cli",
+                    Some(&name),
+                    serde_json::json!({"action": "deny"}),
+                )
+                .ok();
+            println!("denylisted {name}");
+            Ok(())
+        }
+        PolicyAction::Unallow { name } => {
+            let mut policy = load_policy(&path).map_err(|e| e.to_string())?;
+            policy.allowlist.retain(|s| s != &name);
+            save_policy(&path, &policy).map_err(|e| e.to_string())?;
+            println!("removed {name} from allowlist");
+            Ok(())
+        }
+        PolicyAction::Undeny { name } => {
+            let mut policy = load_policy(&path).map_err(|e| e.to_string())?;
+            policy.denylist.retain(|s| s != &name);
+            save_policy(&path, &policy).map_err(|e| e.to_string())?;
+            println!("removed {name} from denylist");
+            Ok(())
+        }
+    }
 }
