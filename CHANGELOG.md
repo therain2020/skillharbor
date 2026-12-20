@@ -2,6 +2,10 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.18 — 2026-12-20
+
+- Self-evolution loop: `skilld gap add|list|scaffold|resolve`; gaps persist to `gaps.jsonl` + ledger, `scaffold` produces a valid candidate `SKILL.md` from a missing-capability query, `resolve` marks it satisfied by a published skill.
+
 ## 0.0.17 — 2026-12-20
 
 - Benchmark harness: `skilld bench --tasks <jsonl> [--root --index-dir --build]` and `--synthetic N`; reports Hit@1, Hit@k, recall, p50/p95 latency, mean tokens, strategy, optional build ms.

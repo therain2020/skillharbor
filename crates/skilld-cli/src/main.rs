@@ -12,6 +12,7 @@ use skilld_core::lock::Scope;
 use skilld_core::manifest::{SkillManifest, SKILL_FILE_NAME};
 use skilld_core::paths::{self, Agent};
 use skilld_core::source::SourceRef;
+use skilld_evolve::{list_gaps, open_gaps, record_gap, resolve_gap, scaffold_skill};
 use skilld_index::embed::{build_vectors, ApiEmbedder, CachedEmbedder, Embedder};
 use skilld_index::{build_index, full_search, index_status, route, RouteOptions, SearchOptions};
 use skilld_install::publish::{publish_skill, registry_list};
@@ -298,6 +299,45 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Record, scaffold and resolve skill gaps (self-evolution loop)
+    Gap {
+        #[command(subcommand)]
+        action: GapAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum GapAction {
+    /// Record a missing capability
+    Add {
+        query: String,
+        #[arg(long, default_value = "")]
+        reason: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List recorded gaps
+    List {
+        #[arg(long)]
+        open: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Scaffold a candidate skill directory from a gap
+    Scaffold {
+        id: String,
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark a gap resolved by a skill name
+    Resolve {
+        id: String,
+        skill: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -478,6 +518,7 @@ fn main() -> ExitCode {
         } => cmd_bench(
             tasks, root, index_dir, build, synthetic, k, budget, no_rerank, json,
         ),
+        Cmd::Gap { action } => cmd_gap(action),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -1114,6 +1155,99 @@ fn cmd_trace(id: &str, json: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("event not found: {id}"))?;
     print_events(std::slice::from_ref(&event), json)
+}
+
+fn cmd_gap(action: GapAction) -> Result<(), String> {
+    let home = paths::skilld_home();
+    match action {
+        GapAction::Add {
+            query,
+            reason,
+            json,
+        } => {
+            let gap = record_gap(&home, &query, &reason).map_err(|e| e.to_string())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&gap).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("gap {} recorded: {}", gap.id, gap.query);
+            }
+            Ok(())
+        }
+        GapAction::List { open, json } => {
+            let gaps = if open {
+                open_gaps(&home)
+            } else {
+                list_gaps(&home)
+            }
+            .map_err(|e| e.to_string())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&gaps).map_err(|e| e.to_string())?
+                );
+            } else if gaps.is_empty() {
+                println!("no gaps");
+            } else {
+                for g in &gaps {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        g.id,
+                        if g.resolved_by.is_some() {
+                            "resolved"
+                        } else {
+                            "open"
+                        },
+                        g.query,
+                        g.resolved_by.clone().unwrap_or_default()
+                    );
+                }
+            }
+            Ok(())
+        }
+        GapAction::Scaffold { id, out, json } => {
+            let gaps = list_gaps(&home).map_err(|e| e.to_string())?;
+            let gap = gaps
+                .iter()
+                .find(|g| g.id == id)
+                .ok_or_else(|| format!("gap not found: {id}"))?;
+            let dir = scaffold_skill(gap, &out).map_err(|e| e.to_string())?;
+            open_ledger()
+                .append(
+                    "scaffold",
+                    "cli",
+                    Some(&gap.id),
+                    serde_json::json!({"dir": dir.to_string_lossy()}),
+                )
+                .ok();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "gap_id": gap.id,
+                        "scaffold_dir": dir.to_string_lossy(),
+                    })
+                );
+            } else {
+                println!("scaffolded {} -> {}", gap.id, dir.display());
+            }
+            Ok(())
+        }
+        GapAction::Resolve { id, skill, json } => {
+            let gap = resolve_gap(&home, &id, &skill).map_err(|e| e.to_string())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&gap).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("resolved {} by {}", gap.id, skill);
+            }
+            Ok(())
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
