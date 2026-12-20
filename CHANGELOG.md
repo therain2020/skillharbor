@@ -2,6 +2,10 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.15 — 2026-12-20
+
+- Optional LLM-assisted audit for natural-language prompt injection (`skilld audit --llm`, env `SKILLD_LLM_AUDIT_URL/KEY/MODEL`): OpenAI-compatible, cached, 15s timeout, falls back to static verdict on failure; LLM can never downgrade a static deny.
+
 ## 0.0.14 — 2026-12-20
 
 - ed25519 signing: `skilld keygen`, `skilld sign <dir> [--key-file]`, `skilld trust add|list`, `skilld verify <dir> [--pubkey]`.

@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use skilld_audit::llm::{audit_dir_with_llm, LlmAuditor};
 use skilld_audit::scan::{audit_dir, quarantine};
 use skilld_audit::Decision;
 use skilld_core::hash::hash_directory;
@@ -122,6 +123,9 @@ enum Cmd {
     /// Statically audit a skill directory and print the compliance verdict
     Audit {
         path: PathBuf,
+        /// Also run the optional LLM-assisted audit (SKILLD_LLM_AUDIT_URL)
+        #[arg(long)]
+        llm: bool,
         #[arg(long)]
         json: bool,
     },
@@ -364,7 +368,7 @@ fn main() -> ExitCode {
             json,
         } => cmd_uninstall(&name, scope.into(), root, json),
         Cmd::List { root, json } => cmd_list(root, json),
-        Cmd::Audit { path, json } => cmd_audit(&path, json),
+        Cmd::Audit { path, llm, json } => cmd_audit(&path, llm, json),
         Cmd::Quarantine { path, json } => cmd_quarantine(&path, json),
         Cmd::Index { action } => cmd_index(action),
         Cmd::Search {
@@ -706,8 +710,17 @@ fn cmd_list(root: Option<PathBuf>, json: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_audit(path: &Path, json: bool) -> Result<(), String> {
-    let verdict = audit_dir(path).map_err(|e| e.to_string())?;
+fn cmd_audit(path: &Path, llm: bool, json: bool) -> Result<(), String> {
+    let verdict = if llm {
+        let auditor =
+            LlmAuditor::from_env().ok_or_else(|| "SKILLD_LLM_AUDIT_URL is not set".to_string())?;
+        let cache_dir = paths::skilld_home().join("cache").join("llm-audit");
+        let (verdict, _llm) =
+            audit_dir_with_llm(path, &auditor, Some(&cache_dir)).map_err(|e| e.to_string())?;
+        verdict
+    } else {
+        audit_dir(path).map_err(|e| e.to_string())?
+    };
     let decision = match verdict.decision {
         Decision::Allow => "allow",
         Decision::Warn => "warn",
