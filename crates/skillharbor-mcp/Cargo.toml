@@ -10,16 +10,16 @@ description = "MCP server exposing skillharbor's five skill tools to agents"
 [dependencies]
 skillharbor-core = { path = "../skillharbor-core" }
 skillharbor-install = { path = "../skillharbor-install" }
-skillharbor-audit = { path = "../skillharbor-audit" }
-skillharbor-index = { path = "../skillharbor-index" }
+skillharbor-catalog = { path = "../skillharbor-catalog" }
+skillharbor-site = { path = "../skillharbor-site" }
+skillharbor-evolve = { path = "../skillharbor-evolve" }
 skillharbor-store = { path = "../skillharbor-store" }
+reqwest.workspace = true
 rmcp.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
-thiserror.workspace = true
-tempfile.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

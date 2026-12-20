@@ -3,22 +3,24 @@
 pub mod ops;
 pub mod server;
 
-pub use server::{serve_stdio, SkillharborServer};
+pub use ops::*;
+pub use server::{serve_stdio, HarborServer};
 
 use std::path::PathBuf;
 
 use skillharbor_store::ledger::Ledger;
 
-/// Runtime configuration for the MCP server. All paths derive from `home`
-/// (ledger, policy config, approvals, library) plus `root` and `index_dir`.
+/// Runtime configuration for the MCP server.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
-    /// Project root for project-scope installs and its lockfile.
+    /// Central repo root containing `catalog/`.
+    pub catalog_repo: PathBuf,
+    /// Agent project root (install target + lockfile).
     pub root: PathBuf,
-    /// Retrieval index directory.
-    pub index_dir: PathBuf,
-    /// skillharbor data home.
+    /// skillharbor data home (ledger, gaps).
     pub home: PathBuf,
+    /// Optional GitHub token for restricted skills.
+    pub github_token: Option<String>,
     /// Ledger actor name.
     pub actor: String,
 }
@@ -31,29 +33,27 @@ fn env_path(name: &str) -> Option<PathBuf> {
 
 impl ServerConfig {
     pub fn from_env() -> Self {
-        let root = env_path("HARBOR_ROOT")
-            .or_else(|| std::env::current_dir().ok())
+        let cwd = std::env::current_dir().ok();
+        let catalog_repo = env_path("HARBOR_CATALOG_REPO")
+            .or_else(|| cwd.clone())
             .unwrap_or_else(|| PathBuf::from("."));
-        let index_dir = env_path("HARBOR_INDEX_DIR").unwrap_or_else(skillharbor_core::paths::index_dir);
-        let home = env_path("HARBOR_HOME").unwrap_or_else(skillharbor_core::paths::skillharbor_home);
+        let root = env_path("HARBOR_ROOT")
+            .or(cwd)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let home =
+            env_path("HARBOR_HOME").unwrap_or_else(skillharbor_core::paths::skillharbor_home);
+        let github_token = std::env::var("GITHUB_TOKEN").ok().filter(|v| !v.is_empty());
         Self {
+            catalog_repo,
             root,
-            index_dir,
             home,
+            github_token,
             actor: "mcp".to_string(),
         }
     }
 
     pub fn ledger_path(&self) -> PathBuf {
         self.home.join("ledger").join("events.jsonl")
-    }
-
-    pub fn policy_path(&self) -> PathBuf {
-        self.home.join("config.json")
-    }
-
-    pub fn approvals_path(&self) -> PathBuf {
-        self.home.join("approvals.json")
     }
 
     pub fn ledger(&self) -> Ledger {

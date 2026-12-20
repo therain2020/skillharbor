@@ -2,6 +2,12 @@
 
 All notable changes to `skillharbor` are documented here. Versions increment by 0.0.1 from 0.0.1.
 
+## 0.0.10 — 2026-12-20
+
+- MCP server reworked to the harbor 5-tool surface: `skill_search` (static-bm25 over the catalog index, metadata only, 300-token budget), `skill_load` (SKILL.md on demand), `skill_install` (catalog → `.claude/skills` + `.agents/skills`, no approval), `skill_list`, `skill_report_gap`.
+- `ServerConfig { catalog_repo, root, home, github_token, actor }` with `HARBOR_CATALOG_REPO / HARBOR_ROOT / HARBOR_HOME`; CLI `harbor serve --repo <dir> [--root] [--home]`.
+- Stdio handshake verified: `tools/list` returns exactly the 5 tools; `skill_search("word document")` → docx, 28 tokens.
+
 ## 0.0.9 — 2026-12-20
 
 - Pages portal generator: `harbor build-site --repo <dir> [--out site]` writes `index.html`, `app.js` (BM25 search over `search-index.json`), `style.css`, `search-index.json`, and per-skill `skills/<name>/index.html` (source badges, scenarios, escaped SKILL.md body). Smoke: 5 pages / 4 docs on the sample catalog.

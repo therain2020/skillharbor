@@ -189,10 +189,12 @@ enum Cmd {
     },
     /// Run the MCP stdio server exposing the five skill tools to agents
     Serve {
+        /// Harbor central repo root (contains catalog/)
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Agent project root (install target)
         #[arg(long)]
         root: Option<PathBuf>,
-        #[arg(long)]
-        index_dir: Option<PathBuf>,
         #[arg(long)]
         home: Option<PathBuf>,
     },
@@ -532,11 +534,7 @@ pub fn run() -> ExitCode {
         } => cmd_route(
             &query, k, budget, index_dir, repo, no_dense, no_rerank, json,
         ),
-        Cmd::Serve {
-            root,
-            index_dir,
-            home,
-        } => cmd_serve(root, index_dir, home),
+        Cmd::Serve { repo, root, home } => cmd_serve(repo, root, home),
         Cmd::Timeline {
             subject,
             limit,
@@ -1087,16 +1085,16 @@ fn cmd_route(
 }
 
 fn cmd_serve(
+    repo: Option<PathBuf>,
     root: Option<PathBuf>,
-    index_dir: Option<PathBuf>,
     home: Option<PathBuf>,
 ) -> Result<(), String> {
     let mut cfg = ServerConfig::from_env();
+    if let Some(r) = repo {
+        cfg.catalog_repo = r;
+    }
     if let Some(r) = root {
         cfg.root = r;
-    }
-    if let Some(i) = index_dir {
-        cfg.index_dir = i;
     }
     if let Some(h) = home {
         cfg.home = h;

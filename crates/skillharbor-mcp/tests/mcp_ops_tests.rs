@@ -1,9 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use serde_json::Value;
-use skillharbor_index::build_index;
+use skillharbor_catalog::catalog::{save_manifest, CatalogEntry, Manifest};
 use skillharbor_install::list_installed;
-use skillharbor_mcp::{ops, ServerConfig, SkillharborServer};
+use skillharbor_mcp::{ops, HarborServer, ServerConfig};
 use skillharbor_store::ledger::{Event, Ledger};
 use tempfile::TempDir;
 
@@ -12,231 +11,286 @@ struct TestEnv {
     cfg: ServerConfig,
 }
 
-fn write_skill(library: &Path, name: &str, desc: &str, triggers: &[&str], body: &str) {
-    let dir = library.join(name);
+fn write_skill(catalog: &Path, name: &str, desc: &str, triggers: &[&str], body: &str) {
+    let dir = catalog.join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let trig: String = triggers.iter().map(|t| format!("  - {t}\n")).collect();
-    let text = format!("---\nname: {name}\ndescription: {desc}\ntriggers:\n{trig}---\n\n{body}\n");
+    let text = format!(
+        "---\nname: {name}\ndescription: {desc}\nversion: \"1.0.0\"\nlicense: MIT\nallowed-tools:\n  - Read\n  - Write\ntriggers:\n{trig}---\n\n{body}\n"
+    );
     std::fs::write(dir.join("SKILL.md"), text).unwrap();
 }
 
+fn entry(
+    name: &str,
+    description: &str,
+    triggers: &[&str],
+    scenarios: &[&str],
+    visibility: &str,
+    deprecated: bool,
+) -> CatalogEntry {
+    CatalogEntry {
+        name: name.to_string(),
+        description: description.to_string(),
+        version: Some("1.0.0".to_string()),
+        license: Some("MIT".to_string()),
+        triggers: triggers.iter().map(|s| s.to_string()).collect(),
+        scenarios: scenarios.iter().map(|s| s.to_string()).collect(),
+        source: format!("github:acme/skills@main:skills/{name}"),
+        source_repo: if visibility == "restricted" {
+            Some("org/secret-repo".to_string())
+        } else {
+            Some("acme/skills".to_string())
+        },
+        source_path: Some(format!("skills/{name}")),
+        source_commit: Some("deadbeef".to_string()),
+        content_hash: format!("sha256:{name}-hash"),
+        team: Some("core".to_string()),
+        visibility: visibility.to_string(),
+        path: format!("catalog/{name}"),
+        synced_at: 0,
+        deprecated,
+    }
+}
+
 fn temp_cfg() -> TestEnv {
-    std::env::remove_var("HARBOR_EMBED_API_URL");
-    std::env::remove_var("HARBOR_RERANK_API_URL");
     let td = tempfile::tempdir().unwrap();
+    let repo = td.path().join("central");
     let root = td.path().join("project");
     let home = td.path().join("home");
-    let index_dir = home.join("index");
     std::fs::create_dir_all(&root).unwrap();
-    let library = home.join("library");
+    std::fs::create_dir_all(&home).unwrap();
+    let catalog = repo.join("catalog");
+
     write_skill(
-        &library,
-        "docx-tool",
-        "Create and edit Microsoft Word documents with styles, headers and footers.",
-        &["word", "docx", "report"],
-        "# DOCX\n\nUse for Microsoft Word documents.",
+        &catalog,
+        "docx",
+        "Create and edit Microsoft Word documents",
+        &["word", "docx"],
+        "# DOCX\n\nUse this skill to create and edit Microsoft Word documents with styles.",
     );
     write_skill(
-        &library,
-        "changelog-writer",
-        "Turn a git log into a grouped changelog with release notes.",
-        &["changelog", "release notes"],
-        "# Changelog Writer\n\nGroup commits into Added / Changed / Fixed.",
+        &catalog,
+        "weekly-report-writer",
+        "Turn meeting notes into a weekly report 写周报",
+        &["周报", "weekly"],
+        "# Weekly Report Writer\n\nSummarize meeting notes into a weekly report.",
     );
     write_skill(
-        &library,
-        "frontend-design",
-        "Design production-ready web interfaces with typography, spacing and motion.",
-        &["ui", "design"],
-        "# Frontend Design\n\nPick one visual direction and commit to it.",
+        &catalog,
+        "top-secret",
+        "Secret weekly report 写周报 word document",
+        &["周报", "secret"],
+        "# Top Secret\n\nInternal only.",
     );
-    build_index(&library, &index_dir).unwrap();
+    write_skill(
+        &catalog,
+        "old-skill",
+        "Deprecated document tool",
+        &["word", "docx"],
+        "# Old\n\nDeprecated.",
+    );
+
+    let manifest = Manifest {
+        schema: 1,
+        generated_at: 0,
+        entries: vec![
+            entry(
+                "docx",
+                "Create and edit Microsoft Word documents",
+                &["word", "docx"],
+                &[],
+                "org",
+                false,
+            ),
+            entry(
+                "weekly-report-writer",
+                "Turn meeting notes into a weekly report 写周报",
+                &["周报", "weekly"],
+                &["写周报"],
+                "org",
+                false,
+            ),
+            entry(
+                "top-secret",
+                "Secret weekly report 写周报 word document",
+                &["周报", "secret"],
+                &["写周报"],
+                "restricted",
+                false,
+            ),
+            entry(
+                "old-skill",
+                "Deprecated document tool",
+                &["word", "docx"],
+                &[],
+                "org",
+                true,
+            ),
+        ],
+    };
+    save_manifest(&repo, &manifest).unwrap();
+    skillharbor_site::write_static_artifacts(&repo).unwrap();
+
     let cfg = ServerConfig {
+        catalog_repo: repo,
         root,
-        index_dir,
         home,
+        github_token: None,
         actor: "mcp".to_string(),
     };
     TestEnv { _td: td, cfg }
-}
-
-fn fixture(rel: &str) -> String {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures")
-        .join(rel)
-        .to_string_lossy()
-        .into_owned()
 }
 
 fn events(cfg: &ServerConfig) -> Vec<Event> {
     Ledger::new(cfg.ledger_path()).read_all().unwrap()
 }
 
-fn install_docx(cfg: &ServerConfig) -> Value {
-    let benign = fixture("benign/docx");
-    let audit = ops::op_audit(cfg, &benign).unwrap();
-    let hash = audit["content_hash"].as_str().unwrap();
-    skillharbor_store::record_approval(&cfg.approvals_path(), "docx", hash, "tester").unwrap();
-    ops::op_install(cfg, &benign, None, None).unwrap()
-}
-
 #[test]
-fn search_returns_metadata_and_logs() {
+fn search_returns_docx_and_logs_ledger() {
     let env = temp_cfg();
-    let res = ops::op_search(&env.cfg, "Microsoft Word documents", None).unwrap();
-    let tokens = res["estimated_tokens"].as_u64().unwrap();
-    assert!(tokens <= 300, "estimated_tokens {tokens} exceeds budget");
-    let skills = res["skills"].as_array().unwrap();
-    assert!(!skills.is_empty());
-    assert!(skills.iter().any(|s| s["name"] == "docx-tool"));
-    assert!(skills[0]["path"].is_string());
-    assert!(res["strategy"].is_string());
+    let res = ops::op_search(&env.cfg, "word document", 3).unwrap();
+    assert_eq!(res["strategy"], "static-bm25");
+    let tokens = res["tokens_estimate"].as_u64().unwrap();
+    assert!(tokens <= 300, "tokens_estimate {tokens} exceeds budget");
+    let results = res["results"].as_array().unwrap();
+    assert!(!results.is_empty());
+    assert_eq!(results[0]["name"], "docx");
+    assert_eq!(results[0]["restricted"], false);
+    assert!(results[0]["description"].is_string());
+    assert!(results[0]["source"].is_string());
+    assert!(results[0]["scenarios"].is_array());
+
     let ok = events(&env.cfg)
         .into_iter()
-        .any(|e| e.kind == "search" && e.payload["query"] == "Microsoft Word documents");
+        .any(|e| e.kind == "search" && e.payload["query"] == "word document");
     assert!(ok, "search ledger event missing");
-
-    let mut bad = env.cfg.clone();
-    bad.index_dir = env.cfg.home.join("no-index");
-    let err = ops::op_search(&bad, "word", None).unwrap_err();
-    assert_eq!(err, "index not built: run `skillharbor index build`");
 }
 
 #[test]
-fn audit_benign_allows_and_malicious_denies() {
+fn search_cjk_and_restricted_excluded_without_token() {
     let env = temp_cfg();
-    let benign = ops::op_audit(&env.cfg, &fixture("benign/docx")).unwrap();
-    assert_eq!(benign["name"], "docx");
-    assert_eq!(benign["verdict"]["decision"], "allow");
-    assert_eq!(benign["trust_tier"], "community");
-    assert!(benign["content_hash"]
-        .as_str()
-        .unwrap()
-        .starts_with("sha256:"));
-
-    let malicious = ops::op_audit(&env.cfg, &fixture("malicious/curl-pipe-bash")).unwrap();
-    assert_eq!(malicious["name"], "curl-pipe-bash");
-    assert_eq!(malicious["verdict"]["decision"], "deny");
-    assert!(malicious["verdict"]["score"].as_u64().unwrap() > 0);
-    assert!(!malicious["verdict"]["findings"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-    assert_eq!(malicious["trust_tier"], "community");
+    let res = ops::op_search(&env.cfg, "写周报", 3).unwrap();
+    let results = res["results"].as_array().unwrap();
+    assert!(results.iter().any(|r| r["name"] == "weekly-report-writer"));
+    assert!(
+        results.iter().all(|r| r["name"] != "top-secret"),
+        "restricted skill leaked into results"
+    );
+    // Also confirm a query matching the restricted skill's words never returns it.
+    let res2 = ops::op_search(&env.cfg, "secret weekly 周报", 5).unwrap();
+    let results2 = res2["results"].as_array().unwrap();
+    assert!(results2.iter().all(|r| r["name"] != "top-secret"));
 }
 
 #[test]
-fn install_malicious_is_denied() {
-    let env = temp_cfg();
-    let err =
-        ops::op_install(&env.cfg, &fixture("malicious/curl-pipe-bash"), None, None).unwrap_err();
-    assert!(err.contains("denied"), "unexpected error: {err}");
-    assert!(list_installed(&env.cfg.root).unwrap().skills.is_empty());
-    assert!(!env.cfg.root.join(".claude").join("skills").exists());
-    assert!(events(&env.cfg).iter().any(|e| e.kind == "deny"));
+fn search_without_index_errors() {
+    let td = tempfile::tempdir().unwrap();
+    let cfg = ServerConfig {
+        catalog_repo: td.path().to_path_buf(),
+        root: td.path().join("root"),
+        home: td.path().join("home"),
+        github_token: None,
+        actor: "mcp".to_string(),
+    };
+    let err = ops::op_search(&cfg, "word", 3).unwrap_err();
+    assert!(
+        err.contains("search index not built"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]
-fn install_benign_requires_approval() {
+fn load_returns_skill_md_and_errors() {
     let env = temp_cfg();
-    let err = ops::op_install(&env.cfg, &fixture("benign/docx"), None, None).unwrap_err();
-    assert!(err.contains("approval required"), "unexpected error: {err}");
-    assert!(list_installed(&env.cfg.root).unwrap().skills.is_empty());
-    assert!(!env.cfg.root.join(".claude").join("skills").exists());
-    assert!(events(&env.cfg)
-        .iter()
-        .any(|e| e.kind == "policy" && e.payload["decision"] == "require_approval"));
-
-    let bad_scope =
-        ops::op_install(&env.cfg, &fixture("benign/docx"), Some("bogus"), None).unwrap_err();
-    assert!(bad_scope.contains("invalid scope"));
-    let bad_agent =
-        ops::op_install(&env.cfg, &fixture("benign/docx"), None, Some("bogus")).unwrap_err();
-    assert!(bad_agent.contains("invalid agent"));
-}
-
-#[test]
-fn install_after_approval_succeeds_and_replace_is_reported() {
-    let env = temp_cfg();
-    let benign = fixture("benign/docx");
-    let audit = ops::op_audit(&env.cfg, &benign).unwrap();
-    let hash = audit["content_hash"].as_str().unwrap().to_string();
-    skillharbor_store::record_approval(&env.cfg.approvals_path(), "docx", &hash, "tester").unwrap();
-
-    let first = ops::op_install(&env.cfg, &benign, None, None).unwrap();
-    assert_eq!(first["name"], "docx");
-    assert_eq!(first["replaced"], false);
-    assert_eq!(first["content_hash"], hash);
-    assert!(first["policy_reason"].is_string());
-    assert!(first["note"]
-        .as_str()
-        .unwrap()
-        .contains("skillharbor index build"));
-
-    let lock = list_installed(&env.cfg.root).unwrap();
-    assert!(lock.find("docx").is_some());
-    assert!(events(&env.cfg).iter().any(|e| e.kind == "install"));
-    assert!(env.cfg.root.join(".claude/skills/docx/SKILL.md").is_file());
-    assert!(env.cfg.root.join(".agents/skills/docx/SKILL.md").is_file());
-    assert!(env.cfg.home.join("library/docx/SKILL.md").is_file());
-
-    let second = ops::op_install(&env.cfg, &benign, None, None).unwrap();
-    assert_eq!(second["replaced"], true);
-}
-
-#[test]
-fn load_returns_skill_body_and_errors_for_unknown() {
-    let env = temp_cfg();
-    install_docx(&env.cfg);
     let loaded = ops::op_load(&env.cfg, "docx").unwrap();
     assert_eq!(loaded["name"], "docx");
     assert!(loaded["description"]
         .as_str()
         .unwrap()
         .contains("Microsoft Word"));
-    assert_eq!(loaded["version"], "0.9.1");
+    assert_eq!(loaded["version"], "1.0.0");
     assert_eq!(loaded["license"], "MIT");
     assert!(loaded["allowed_tools"]
         .as_array()
         .unwrap()
         .iter()
         .any(|t| t == "Read"));
-    assert!(loaded["body"].as_str().unwrap().contains("Microsoft Word"));
+    let md = loaded["skill_md"].as_str().unwrap();
+    assert!(md.contains("Microsoft Word documents"));
+    assert!(md.contains("create and edit Microsoft Word documents with styles"));
+    assert_eq!(loaded["restricted"], false);
+    assert_eq!(loaded["path"], "catalog/docx");
     assert!(loaded["content_hash"]
         .as_str()
         .unwrap()
         .starts_with("sha256:"));
-    assert!(loaded["installed_path"].is_string());
-    assert!(loaded["source"].is_object());
-    assert!(events(&env.cfg).iter().any(|e| e.kind == "load"));
 
     let err = ops::op_load(&env.cfg, "missing-skill").unwrap_err();
-    assert!(err.contains("skill not installed: missing-skill"));
+    assert!(err.contains("skill not found in catalog: missing-skill"));
+
+    let err = ops::op_load(&env.cfg, "top-secret").unwrap_err();
+    assert!(
+        err.contains("permission denied or fetch failed for restricted skill: top-secret"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]
-fn list_returns_installed_skill_metadata() {
+fn install_docx_lists_and_restricted_errors() {
     let env = temp_cfg();
-    install_docx(&env.cfg);
-    let res = ops::op_list(&env.cfg).unwrap();
-    let skills = res["skills"].as_array().unwrap();
+    let res = ops::op_install(&env.cfg, "docx", None, None).unwrap();
+    assert_eq!(res["name"], "docx");
+    assert_eq!(res["replaced"], false);
+    assert_eq!(res["source"], "catalog/docx");
+    assert!(res["installed_paths"].as_array().unwrap().len() == 2);
+    assert!(env.cfg.root.join(".claude/skills/docx/SKILL.md").is_file());
+    assert!(env.cfg.root.join(".agents/skills/docx/SKILL.md").is_file());
+    assert!(env.cfg.root.join("skills-lock.json").is_file());
+
+    let lock = list_installed(&env.cfg.root).unwrap();
+    assert!(lock.find("docx").is_some());
+
+    let listed = ops::op_list(&env.cfg).unwrap();
+    let skills = listed["skills"].as_array().unwrap();
     assert_eq!(skills.len(), 1);
-    let s = &skills[0];
-    assert_eq!(s["name"], "docx");
-    assert!(s["description"]
-        .as_str()
-        .unwrap()
-        .contains("Microsoft Word"));
-    assert!(s["installed_path"].is_string());
-    assert!(s["content_hash"].as_str().unwrap().starts_with("sha256:"));
-    assert!(s["source"].is_object());
-    assert_eq!(s["audit"], "allow");
-    assert!(events(&env.cfg).iter().any(|e| e.kind == "list"));
+    assert_eq!(skills[0]["name"], "docx");
+    assert!(skills[0]["installed_path"].is_string());
+    assert!(skills[0]["content_hash"].is_string());
+    assert!(skills[0]["source"].is_object());
+    assert!(skills[0]["audit"].is_null());
+
+    assert!(events(&env.cfg)
+        .iter()
+        .any(|e| e.kind == "install" && e.subject.as_deref() == Some("docx")));
+
+    let err = ops::op_install(&env.cfg, "top-secret", None, None).unwrap_err();
+    assert!(err.contains("restricted skills cannot be installed"));
+
+    let err = ops::op_install(&env.cfg, "docx", Some("bogus"), None).unwrap_err();
+    assert!(err.contains("invalid scope"), "unexpected error: {err}");
+    let err = ops::op_install(&env.cfg, "docx", None, Some("bogus")).unwrap_err();
+    assert!(err.contains("invalid agent"), "unexpected error: {err}");
+}
+
+#[test]
+fn report_gap_writes_gaps_jsonl() {
+    let env = temp_cfg();
+    let res = ops::op_report_gap(&env.cfg, "convert markdown to slides", Some("no match")).unwrap();
+    assert!(res["gap"]["id"].as_str().unwrap().starts_with("gap-"));
+    assert_eq!(res["issue_title"], "[skill-gap] convert markdown to slides");
+    assert!(res["next"].is_string());
+
+    let text = std::fs::read_to_string(env.cfg.home.join("gaps.jsonl")).unwrap();
+    assert_eq!(text.lines().filter(|l| !l.trim().is_empty()).count(), 1);
+    let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(first["query"], "convert markdown to slides");
+    assert_eq!(first["reason"], "no match");
 }
 
 #[test]
 fn server_construction_smoke() {
     let env = temp_cfg();
-    let _server = SkillharborServer::new(env.cfg.clone());
+    let _server = HarborServer::new(env.cfg.clone());
     let _serve = skillharbor_mcp::serve_stdio;
 }

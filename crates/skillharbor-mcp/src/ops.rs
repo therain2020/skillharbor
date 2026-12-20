@@ -1,132 +1,180 @@
 //! Testable operations behind the five MCP tools.
 
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::time::Duration;
 
 use serde_json::{json, Value};
-use skillharbor_audit::scan::audit_dir;
-use skillharbor_audit::{Decision as AuditDecision, Verdict};
+use skillharbor_catalog::catalog::{load_manifest, CatalogEntry};
 use skillharbor_core::lock::Scope;
 use skillharbor_core::manifest::{SkillManifest, SKILL_FILE_NAME};
 use skillharbor_core::paths::Agent;
-use skillharbor_index::{route, RouteOptions};
-use skillharbor_install::{
-    fetch_skill, install_prepared, list_installed, FetchedSkill, InstallOptions, InstallSource,
-};
-use skillharbor_store::policy::{
-    evaluate, is_approved, load_policy, trust_tier_for, PolicyConfig, PolicyDecision, PolicyInput,
-};
-use tempfile::TempDir;
+use skillharbor_core::source::SourceRef;
+use skillharbor_install::{install_prepared, list_installed, FetchedSkill, InstallOptions};
+use skillharbor_site::index::{StaticIndex, SEARCH_INDEX_FILE};
+use skillharbor_site::{search_static, tokenize};
 
 use crate::ServerConfig;
 
-const BODY_CHAR_LIMIT: usize = 8000;
 const SEARCH_TOKEN_BUDGET: usize = 300;
+const RESULT_DESC_LIMIT: usize = 200;
+const SKILL_MD_LIMIT: usize = 8000;
+const SEARCH_STRATEGY: &str = "static-bm25";
+const USER_AGENT: &str = "skillharbor";
+const API_VERSION: &str = "2022-11-28";
 
-fn decision_str(decision: &AuditDecision) -> &'static str {
-    match decision {
-        AuditDecision::Allow => "allow",
-        AuditDecision::Warn => "warn",
-        AuditDecision::Deny => "deny",
+fn truncate_chars(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        text.to_string()
+    } else {
+        text.chars().take(limit).collect()
     }
+}
+
+fn is_restricted(entry: &CatalogEntry) -> bool {
+    entry.visibility.trim().eq_ignore_ascii_case("restricted")
 }
 
 fn parse_scope(raw: Option<&str>) -> Result<Scope, String> {
-    match raw.unwrap_or("project").to_ascii_lowercase().as_str() {
-        "project" => Ok(Scope::Project),
-        "global" => Ok(Scope::Global),
-        other => Err(format!(
-            "invalid scope `{other}`: expected `project` or `global`"
-        )),
-    }
+    let raw = raw.unwrap_or("project");
+    Scope::parse(raw)
+        .ok_or_else(|| format!("invalid scope `{raw}`: expected `project` or `global`"))
 }
 
 fn parse_agent(raw: Option<&str>) -> Result<Agent, String> {
-    match raw.unwrap_or("all").to_ascii_lowercase().as_str() {
-        "all" => Ok(Agent::All),
-        "claude" => Ok(Agent::Claude),
-        "codex" => Ok(Agent::Codex),
-        other => Err(format!(
-            "invalid agent `{other}`: expected `all`, `claude`, or `codex`"
-        )),
+    let raw = raw.unwrap_or("all");
+    Agent::parse(raw)
+        .ok_or_else(|| format!("invalid agent `{raw}`: expected `all`, `claude`, or `codex`"))
+}
+
+fn search_index_path(cfg: &ServerConfig) -> std::path::PathBuf {
+    cfg.catalog_repo
+        .join(skillharbor_catalog::catalog::INDEX_DIR)
+        .join(SEARCH_INDEX_FILE)
+}
+
+fn result_tokens(result: &Value) -> usize {
+    let name = result["name"].as_str().unwrap_or("");
+    let description = result["description"].as_str().unwrap_or("");
+    let source = result["source"].as_str().unwrap_or("");
+    let scenarios = result["scenarios"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    let chars = format!("{name} {description} {source} {scenarios}")
+        .chars()
+        .count();
+    chars.div_ceil(4)
+}
+
+fn estimate_tokens(results: &[Value]) -> u32 {
+    results.iter().map(result_tokens).sum::<usize>() as u32
+}
+
+fn trim_to_budget(results: &mut Vec<Value>) {
+    while results.len() > 1 && estimate_tokens(results) as usize > SEARCH_TOKEN_BUDGET {
+        results.pop();
     }
 }
 
-/// Fetches a source into a temp dir and audits it. The returned `TempDir`
-/// guard keeps extracted GitHub sources alive for the caller.
-fn fetch_and_audit(
-    cfg: &ServerConfig,
-    source: &str,
-) -> Result<(TempDir, FetchedSkill, Verdict, PolicyConfig), String> {
-    let src = InstallSource::parse(source).map_err(|e| e.to_string())?;
-    let work = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let fetched = fetch_skill(&src, work.path()).map_err(|e| e.to_string())?;
-    let verdict = audit_dir(&fetched.dir).map_err(|e| e.to_string())?;
-    let policy = load_policy(&cfg.policy_path()).map_err(|e| e.to_string())?;
-    Ok((work, fetched, verdict, policy))
+fn restricted_overlap(query_tokens: &BTreeSet<String>, entry: &CatalogEntry) -> f64 {
+    let text = format!(
+        "{} {} {} {}",
+        entry.name,
+        entry.description,
+        entry.triggers.join(" "),
+        entry.scenarios.join(" ")
+    );
+    let doc_tokens: BTreeSet<String> = tokenize(&text).into_iter().collect();
+    query_tokens.intersection(&doc_tokens).count() as f64
 }
 
-fn resolve_installed_dir(root: &Path, installed_path: &str) -> PathBuf {
-    let path = PathBuf::from(installed_path);
-    if path.is_absolute() {
-        path
-    } else {
-        root.join(path)
+/// Blocking GET https://api.github.com/repos/{repo}; true iff status == 200.
+pub fn repo_readable(token: &str, repo: &str) -> bool {
+    if repo.trim().is_empty() {
+        return false;
     }
-}
-
-fn truncate_chars(text: &str, limit: usize) -> String {
-    if text.chars().count() > limit {
-        let mut out: String = text.chars().take(limit).collect();
-        out.push_str("\n...[truncated]");
-        out
-    } else {
-        text.to_string()
-    }
-}
-
-fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir(&from, &to)?;
-        } else {
-            std::fs::copy(&from, &to)?;
-        }
-    }
-    Ok(())
-}
-
-/// Best-effort refresh of `<home>/library/<name>` so the index source stays current.
-fn sync_library(cfg: &ServerConfig, name: &str, src: &Path) {
-    let dest = cfg.home.join("library").join(name);
-    if let Some(parent) = dest.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if dest.exists() {
-        let _ = std::fs::remove_dir_all(&dest);
-    }
-    let _ = copy_dir(src, &dest);
-}
-
-/// Search indexed skills: metadata only, budgeted, logged to the ledger.
-pub fn op_search(cfg: &ServerConfig, query: &str, k: Option<u32>) -> Result<Value, String> {
-    let k = k.unwrap_or(5).clamp(1, 10) as usize;
-    let opts = RouteOptions {
-        k,
-        token_budget: SEARCH_TOKEN_BUDGET,
-        use_dense: true,
-        use_rerank: true,
+    let client = match reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return false,
     };
-    let result = route(&cfg.index_dir, query, &opts).map_err(|e| match e {
-        skillharbor_index::IndexError::NotIndexed(_) => {
-            "index not built: run `skillharbor index build`".to_string()
-        }
-        other => other.to_string(),
+    let url = format!("https://api.github.com/repos/{}", repo.trim());
+    match client
+        .get(url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", USER_AGENT)
+        .header("X-GitHub-Api-Version", API_VERSION)
+        .send()
+    {
+        Ok(resp) => resp.status().as_u16() == 200,
+        Err(_) => false,
+    }
+}
+
+/// Search catalog metadata with static BM25, budgeted and logged to the ledger.
+pub fn op_search(cfg: &ServerConfig, query: &str, k: usize) -> Result<Value, String> {
+    let k = k.clamp(1, 10);
+    let path = search_index_path(cfg);
+    let raw = std::fs::read_to_string(&path).map_err(|_| {
+        "search index not built: run `harbor static-index --repo <dir>`".to_string()
     })?;
-    let names: Vec<&str> = result.skills.iter().map(|s| s.name.as_str()).collect();
+    let index: StaticIndex = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let hits = search_static(&index, query, k);
+
+    let mut results: Vec<Value> = hits
+        .into_iter()
+        .map(|hit| {
+            json!({
+                "name": hit.name,
+                "description": truncate_chars(&hit.description, RESULT_DESC_LIMIT),
+                "score": hit.score,
+                "source": hit.source,
+                "scenarios": hit.scenarios,
+                "restricted": false,
+            })
+        })
+        .collect();
+
+    if let Some(token) = cfg.github_token.as_deref().filter(|t| !t.is_empty()) {
+        let manifest = load_manifest(&cfg.catalog_repo).map_err(|e| e.to_string())?;
+        let query_tokens: BTreeSet<String> = tokenize(query).into_iter().collect();
+        for entry in &manifest.entries {
+            if !is_restricted(entry) || entry.deprecated {
+                continue;
+            }
+            let Some(repo) = entry
+                .source_repo
+                .as_deref()
+                .filter(|r| !r.trim().is_empty())
+            else {
+                continue;
+            };
+            let score = restricted_overlap(&query_tokens, entry);
+            if score <= 0.0 || !repo_readable(token, repo) {
+                continue;
+            }
+            results.push(json!({
+                "restricted": true,
+                "name": entry.name,
+                "description": truncate_chars(&entry.description, RESULT_DESC_LIMIT),
+                "score": score,
+                "source": entry.source,
+                "scenarios": entry.scenarios,
+            }));
+        }
+    }
+
+    trim_to_budget(&mut results);
+    let tokens_estimate = estimate_tokens(&results);
+    let names: Vec<&str> = results.iter().filter_map(|r| r["name"].as_str()).collect();
     cfg.ledger()
         .append(
             "search",
@@ -136,118 +184,181 @@ pub fn op_search(cfg: &ServerConfig, query: &str, k: Option<u32>) -> Result<Valu
         )
         .map_err(|e| e.to_string())?;
     Ok(json!({
-        "strategy": result.strategy,
-        "estimated_tokens": result.estimated_tokens,
-        "skills": result.skills,
+        "strategy": SEARCH_STRATEGY,
+        "tokens_estimate": tokens_estimate,
+        "results": results,
     }))
 }
 
-/// Fetch and statically audit a skill source without installing it.
-pub fn op_audit(cfg: &ServerConfig, source: &str) -> Result<Value, String> {
-    let (_work, fetched, verdict, policy) = fetch_and_audit(cfg, source)?;
-    let name = fetched.manifest.name.clone();
-    let trust_tier = trust_tier_for(&policy, None, None);
-    let decision = decision_str(&verdict.decision);
+fn fetch_restricted_skill(
+    token: &str,
+    repo: &str,
+    commit: &str,
+    source_path: &str,
+) -> Result<String, String> {
+    let mut parts = vec![
+        repo.trim().trim_matches('/').to_string(),
+        commit.to_string(),
+    ];
+    for segment in source_path
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(segment.to_string());
+    }
+    parts.push(SKILL_FILE_NAME.to_string());
+    let url = format!("https://raw.githubusercontent.com/{}", parts.join("/"));
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", USER_AGENT)
+        .send()
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("unexpected status {}", resp.status()));
+    }
+    resp.text().map_err(|e| e.to_string())
+}
+
+/// Load a catalog skill's metadata and SKILL.md content on demand.
+pub fn op_load(cfg: &ServerConfig, name: &str) -> Result<Value, String> {
+    let manifest = load_manifest(&cfg.catalog_repo).map_err(|e| e.to_string())?;
+    let entry = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == name && !e.deprecated)
+        .cloned()
+        .ok_or_else(|| format!("skill not found in catalog: {name}"))?;
+    let restricted = is_restricted(&entry);
+
+    let text = if restricted {
+        let deny = || format!("permission denied or fetch failed for restricted skill: {name}");
+        let token = cfg
+            .github_token
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .ok_or_else(deny)?;
+        let repo = entry
+            .source_repo
+            .as_deref()
+            .filter(|r| !r.trim().is_empty())
+            .ok_or_else(deny)?;
+        if !repo_readable(token, repo) {
+            return Err(deny());
+        }
+        let commit = entry
+            .source_commit
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .unwrap_or("main");
+        let source_path = entry.source_path.as_deref().unwrap_or("");
+        fetch_restricted_skill(token, repo, commit, source_path).map_err(|_| deny())?
+    } else {
+        let file = cfg
+            .catalog_repo
+            .join(skillharbor_catalog::catalog::CATALOG_DIR)
+            .join(name)
+            .join(SKILL_FILE_NAME);
+        std::fs::read_to_string(&file)
+            .map_err(|e| format!("failed to read {}: {e}", file.display()))?
+    };
+
+    let parsed = SkillManifest::parse_str(&text).ok();
+    let (out_name, description, version, license, allowed_tools, triggers) = match parsed {
+        Some(m) => (
+            m.name,
+            m.description,
+            m.version.or_else(|| entry.version.clone()),
+            m.license.or_else(|| entry.license.clone()),
+            m.allowed_tools,
+            if m.triggers.is_empty() {
+                entry.triggers.clone()
+            } else {
+                m.triggers
+            },
+        ),
+        None => (
+            entry.name.clone(),
+            entry.description.clone(),
+            entry.version.clone(),
+            entry.license.clone(),
+            Vec::new(),
+            entry.triggers.clone(),
+        ),
+    };
+
+    let chars = text.chars().count();
+    let skill_md = truncate_chars(&text, SKILL_MD_LIMIT);
+    let rel_path = format!("{}/{}", skillharbor_catalog::catalog::CATALOG_DIR, name);
     cfg.ledger()
         .append(
-            "audit",
+            "load",
             &cfg.actor,
-            Some(&name),
-            json!({
-                "source": source,
-                "decision": decision,
-                "score": verdict.score,
-                "findings": verdict.findings.len(),
-                "content_hash": fetched.content_hash,
-            }),
+            Some(name),
+            json!({"path": rel_path, "chars": chars}),
         )
         .map_err(|e| e.to_string())?;
     Ok(json!({
-        "name": name,
-        "source": source,
-        "content_hash": fetched.content_hash,
-        "verdict": verdict,
-        "trust_tier": trust_tier,
+        "name": out_name,
+        "description": description,
+        "version": version,
+        "license": license,
+        "allowed_tools": allowed_tools,
+        "triggers": triggers,
+        "scenarios": entry.scenarios,
+        "source": entry.source,
+        "source_repo": entry.source_repo,
+        "source_commit": entry.source_commit,
+        "team": entry.team,
+        "content_hash": entry.content_hash,
+        "path": rel_path,
+        "restricted": restricted,
+        "skill_md": skill_md,
     }))
 }
 
-/// Fetch, audit, evaluate policy, and install a skill.
+/// Install a catalog skill into agent skill directories.
 pub fn op_install(
     cfg: &ServerConfig,
-    source: &str,
+    name: &str,
     scope: Option<&str>,
     agent: Option<&str>,
 ) -> Result<Value, String> {
     let scope = parse_scope(scope)?;
     let agent = parse_agent(agent)?;
-    let (_work, fetched, verdict, policy) = fetch_and_audit(cfg, source)?;
-    let name = fetched.manifest.name.clone();
-    let content_hash = fetched.content_hash.clone();
-    let trust_tier = trust_tier_for(&policy, None, None);
-    let input = PolicyInput {
-        skill: name.clone(),
-        trust_tier,
-        publisher: None,
-        audit_decision: Some(decision_str(&verdict.decision).to_string()),
-        finding_severities: verdict
-            .findings
-            .iter()
-            .map(|f| f.severity.as_str().to_string())
-            .collect(),
-        rule_ids: verdict.findings.iter().map(|f| f.rule_id.clone()).collect(),
-        signed: false,
-    };
-    let policy_reason = match evaluate(&policy, &input) {
-        PolicyDecision::Deny { reason } => {
-            cfg.ledger()
-                .append(
-                    "deny",
-                    &cfg.actor,
-                    Some(&name),
-                    json!({
-                        "reason": reason,
-                        "decision": "deny",
-                        "score": verdict.score,
-                        "content_hash": content_hash,
-                        "source": source,
-                    }),
-                )
-                .map_err(|e| e.to_string())?;
-            let mut msg = format!("denied: {reason}");
-            for f in verdict.findings.iter().take(3) {
-                msg.push_str(&format!(
-                    "\n- [{}] {} {}:{} {}",
-                    f.severity.as_str(),
-                    f.rule_id,
-                    f.file,
-                    f.line,
-                    f.message
-                ));
-            }
-            return Err(msg);
-        }
-        PolicyDecision::RequireApproval { reason } => {
-            let approved = is_approved(&cfg.approvals_path(), &name, &content_hash)
-                .map_err(|e| e.to_string())?;
-            if approved {
-                format!("approved: {reason}")
-            } else {
-                cfg.ledger()
-                    .append(
-                        "policy",
-                        &cfg.actor,
-                        Some(&name),
-                        json!({"decision": "require_approval", "reason": reason}),
-                    )
-                    .map_err(|e| e.to_string())?;
-                return Err(format!(
-                    "approval required: {reason}. Ask a human to run: skillharbor approve {name} {content_hash}"
-                ));
-            }
-        }
-        PolicyDecision::Allow { reason } => reason,
-    };
+    let manifest = load_manifest(&cfg.catalog_repo).map_err(|e| e.to_string())?;
+    let entry = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == name && !e.deprecated)
+        .ok_or_else(|| format!("skill not found in catalog: {name}"))?;
+    if is_restricted(entry) {
+        return Err(
+            "restricted skills cannot be installed directly from the catalog index; use `harbor install <source>`"
+                .to_string(),
+        );
+    }
 
+    let dir = cfg
+        .catalog_repo
+        .join(skillharbor_catalog::catalog::CATALOG_DIR)
+        .join(name);
+    let skill_manifest = SkillManifest::from_path(&dir).map_err(|e| e.to_string())?;
+    let source_rel = format!("{}/{}", skillharbor_catalog::catalog::CATALOG_DIR, name);
+    let fetched = FetchedSkill {
+        manifest: skill_manifest,
+        dir,
+        source: SourceRef::Local {
+            path: source_rel.clone(),
+        },
+        source_commit: entry.source_commit.clone(),
+        content_hash: entry.content_hash.clone(),
+    };
     let root = match scope {
         Scope::Project => cfg.root.clone(),
         Scope::Global => skillharbor_core::paths::home_dir(),
@@ -256,11 +367,9 @@ pub fn op_install(
         root,
         scope,
         agent,
-        audit: Some("allow".to_string()),
+        audit: None,
     };
     let result = install_prepared(&fetched, &opts).map_err(|e| e.to_string())?;
-    sync_library(cfg, &name, &fetched.dir);
-
     let installed_paths: Vec<String> = result
         .installed_paths
         .iter()
@@ -270,15 +379,14 @@ pub fn op_install(
         .append(
             "install",
             &cfg.actor,
-            Some(&name),
+            Some(name),
             json!({
-                "source": source,
+                "source": "catalog",
                 "content_hash": result.content_hash,
                 "installed_paths": installed_paths,
+                "replaced": result.replaced,
                 "scope": scope.as_str(),
                 "agent": agent.as_str(),
-                "replaced": result.replaced,
-                "policy_reason": policy_reason,
             }),
         )
         .map_err(|e| e.to_string())?;
@@ -286,68 +394,45 @@ pub fn op_install(
         "name": result.name,
         "installed_paths": installed_paths,
         "content_hash": result.content_hash,
-        "source_commit": result.source_commit,
+        "source": source_rel,
         "replaced": result.replaced,
-        "policy_reason": policy_reason,
-        "note": "re-run `skillharbor index build` to make it searchable",
-    }))
-}
-
-/// Load an installed skill's SKILL.md content (capped at 8000 chars).
-pub fn op_load(cfg: &ServerConfig, name: &str) -> Result<Value, String> {
-    let lock = list_installed(&cfg.root).map_err(|e| e.to_string())?;
-    let entry = lock
-        .find(name)
-        .cloned()
-        .ok_or_else(|| format!("skill not installed: {name}"))?;
-    let dir = resolve_installed_dir(&cfg.root, &entry.installed_path);
-    let skill_file = dir.join(SKILL_FILE_NAME);
-    let raw = std::fs::read_to_string(&skill_file)
-        .map_err(|e| format!("failed to read {}: {e}", skill_file.display()))?;
-    let manifest = SkillManifest::parse_str(&raw).map_err(|e| e.to_string())?;
-    let body = truncate_chars(&raw, BODY_CHAR_LIMIT);
-    let body_len = body.chars().count();
-    cfg.ledger()
-        .append(
-            "load",
-            &cfg.actor,
-            Some(name),
-            json!({"path": dir.to_string_lossy(), "chars": body_len}),
-        )
-        .map_err(|e| e.to_string())?;
-    Ok(json!({
-        "name": manifest.name,
-        "description": manifest.description,
-        "version": manifest.version,
-        "license": manifest.license,
-        "allowed_tools": manifest.allowed_tools,
-        "body": body,
-        "content_hash": entry.content_hash,
-        "installed_path": entry.installed_path,
-        "source": entry.source,
     }))
 }
 
 /// List skills installed in the project lockfile.
 pub fn op_list(cfg: &ServerConfig) -> Result<Value, String> {
     let lock = list_installed(&cfg.root).map_err(|e| e.to_string())?;
-    let mut skills = Vec::with_capacity(lock.skills.len());
-    for entry in &lock.skills {
-        let dir = resolve_installed_dir(&cfg.root, &entry.installed_path);
-        let description = SkillManifest::from_path(&dir)
-            .map(|m| m.description)
-            .unwrap_or_default();
-        skills.push(json!({
-            "name": entry.name,
-            "description": description,
-            "installed_path": entry.installed_path,
-            "content_hash": entry.content_hash,
-            "source": entry.source.clone(),
-            "audit": entry.audit.clone(),
-        }));
-    }
-    cfg.ledger()
-        .append("list", &cfg.actor, None, json!({"count": skills.len()}))
-        .map_err(|e| e.to_string())?;
+    let skills: Vec<Value> = lock
+        .skills
+        .iter()
+        .map(|entry| {
+            json!({
+                "name": entry.name,
+                "installed_path": entry.installed_path,
+                "content_hash": entry.content_hash,
+                "source": entry.source,
+                "audit": entry.audit,
+            })
+        })
+        .collect();
     Ok(json!({"skills": skills}))
+}
+
+/// Record a skill gap for the harbor maintainers.
+pub fn op_report_gap(
+    cfg: &ServerConfig,
+    query: &str,
+    reason: Option<&str>,
+) -> Result<Value, String> {
+    let gap = skillharbor_evolve::record_gap(
+        &cfg.home,
+        query,
+        reason.unwrap_or("no suitable skill found"),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "gap": gap,
+        "issue_title": format!("[skill-gap] {query}"),
+        "next": "open a GitHub issue with the skill-gap template (or run `harbor gap list`)",
+    }))
 }
