@@ -1,0 +1,7 @@
+/target/
+**/target/
+.skilld/
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
