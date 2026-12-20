@@ -2,6 +2,12 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.8 — 2026-12-20
+
+- New `skilld-mcp` crate: rmcp 3.16 stdio MCP server with exactly 5 tools (`skill_search`, `skill_audit`, `skill_install`, `skill_load`, `skill_list`) plus a `skill-ops` meta-skill.
+- CLI: `skilld serve [--root] [--index-dir] [--home]`; tool errors are agent-visible `CallToolResult::error`.
+- 8 offline ops tests (search budget <=300 tokens, audit, install deny/approval/approve flows, load, list, ledger events).
+
 ## 0.0.7 — 2026-12-20
 
 - Routing (`skilld-index::route`): BM25+dense RRF -> rerank -> diversity dedupe (MMR/Jaccard) -> 1-hop dependency expansion -> hard token budget.

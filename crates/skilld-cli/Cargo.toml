@@ -16,6 +16,8 @@ skilld-core = { path = "../skilld-core" }
 skilld-install = { path = "../skilld-install" }
 skilld-audit = { path = "../skilld-audit" }
 skilld-index = { path = "../skilld-index" }
+skilld-mcp = { path = "../skilld-mcp" }
+tokio.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

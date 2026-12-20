@@ -1,0 +1,18 @@
+[package]
+name = "skilld-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Benchmark harness for skilld routing: Hit@k, recall, latency, token budget"
+
+[dependencies]
+skilld-core = { path = "../skilld-core" }
+skilld-index = { path = "../skilld-index" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

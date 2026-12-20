@@ -12,19 +12,25 @@ use crate::rules::RuleSet;
 use crate::{AuditError, Decision, Finding, Severity, Verdict};
 
 const MAX_FINDINGS_PER_RULE_PER_FILE: usize = 20;
-const MAX_EXCERPT_CHARS: usize = 120;
+pub(crate) const MAX_EXCERPT_CHARS: usize = 120;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const MAX_SCORE: u32 = 1000;
+pub(crate) const MAX_SCORE: u32 = 1000;
 
 const SCRIPT_EXTENSIONS: &[&str] = &[
     "sh", "bash", "zsh", "ps1", "bat", "cmd", "py", "js", "mjs", "ts",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FileKind {
+pub(crate) enum FileKind {
     Markdown,
     Script,
     Other,
+}
+
+pub(crate) struct ScannedFile {
+    pub(crate) rel: String,
+    pub(crate) text: String,
+    pub(crate) kind: FileKind,
 }
 
 /// Audit a skill directory with the embedded default rule pack.
@@ -39,8 +45,28 @@ pub fn audit_dir_with(dir: &Path, rules: &RuleSet) -> Result<Verdict, AuditError
     }
 
     let mut findings = Vec::new();
-    let mut scanned_files = 0usize;
+    let files = collect_text_files(dir);
+    let scanned_files = files.len();
+    for file in &files {
+        scan_text(&file.rel, &file.text, file.kind, rules, &mut findings);
+    }
 
+    let content_hash = hash_directory(dir).map_err(|e| AuditError::Manifest(e.to_string()))?;
+    let score = score_findings(&findings);
+    let decision = decide(&findings);
+
+    Ok(Verdict {
+        decision,
+        score,
+        findings,
+        scanned_files,
+        content_hash,
+    })
+}
+
+/// Reads all text files that the static scanner considers (sorted by relative path).
+pub(crate) fn collect_text_files(dir: &Path) -> Vec<ScannedFile> {
+    let mut files = Vec::new();
     for entry in WalkDir::new(dir)
         .follow_links(false)
         .into_iter()
@@ -64,22 +90,14 @@ pub fn audit_dir_with(dir: &Path, rules: &RuleSet) -> Result<Verdict, AuditError
         let Ok(text) = String::from_utf8(bytes) else {
             continue;
         };
-        scanned_files += 1;
-        let rel = relative_path(dir, path);
-        scan_text(&rel, &text, kind, rules, &mut findings);
+        files.push(ScannedFile {
+            rel: relative_path(dir, path),
+            text,
+            kind,
+        });
     }
-
-    let content_hash = hash_directory(dir).map_err(|e| AuditError::Manifest(e.to_string()))?;
-    let score = score_findings(&findings);
-    let decision = decide(&findings);
-
-    Ok(Verdict {
-        decision,
-        score,
-        findings,
-        scanned_files,
-        content_hash,
-    })
+    files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    files
 }
 
 /// Copy a skill directory into `quarantine_root/<name>-<first12 hex>` and return the dest.
@@ -104,7 +122,7 @@ pub fn quarantine(dir: &Path, quarantine_root: &Path) -> Result<PathBuf, AuditEr
     Ok(dest)
 }
 
-fn classify_file(path: &Path) -> Option<FileKind> {
+pub(crate) fn classify_file(path: &Path) -> Option<FileKind> {
     let name = path.file_name()?.to_string_lossy();
     if name == SKILL_FILE_NAME {
         return Some(FileKind::Markdown);
@@ -166,7 +184,7 @@ fn make_excerpt(line: &str) -> String {
     collapsed.chars().take(MAX_EXCERPT_CHARS).collect()
 }
 
-fn relative_path(dir: &Path, path: &Path) -> String {
+pub(crate) fn relative_path(dir: &Path, path: &Path) -> String {
     path.strip_prefix(dir)
         .unwrap_or(path)
         .components()
@@ -182,7 +200,7 @@ fn score_findings(findings: &[Finding]) -> u32 {
     sum.min(MAX_SCORE)
 }
 
-fn decide(findings: &[Finding]) -> Decision {
+pub(crate) fn decide(findings: &[Finding]) -> Decision {
     if findings.iter().any(|f| f.severity == Severity::Critical) {
         Decision::Deny
     } else if findings

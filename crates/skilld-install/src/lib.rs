@@ -9,7 +9,9 @@ use skilld_core::source::SourceRef;
 
 mod fetch;
 mod install;
+pub mod publish;
 pub mod registry;
+pub mod sources;
 
 pub use fetch::fetch_skill;
 pub use install::{install_prepared, install_skill, list_installed, uninstall_skill};

@@ -1911,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "skilld"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "clap",
  "serde",
@@ -1920,13 +1920,16 @@ dependencies = [
  "skilld-core",
  "skilld-index",
  "skilld-install",
+ "skilld-mcp",
+ "tokio",
 ]
 
 [[package]]
 name = "skilld-audit"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "skilld-core",
@@ -1936,8 +1939,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "skilld-bench"
+version = "0.0.8"
+dependencies = [
+ "serde",
+ "serde_json",
+ "skilld-core",
+ "skilld-index",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "skilld-core"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "hex",
  "regex",
@@ -1950,8 +1965,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "skilld-evolve"
+version = "0.0.8"
+dependencies = [
+ "serde",
+ "serde_json",
+ "skilld-core",
+ "skilld-store",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "skilld-index"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "hex",
  "reqwest",
@@ -1967,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "skilld-install"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "flate2",
  "reqwest",
@@ -1982,7 +2009,7 @@ dependencies = [
 
 [[package]]
 name = "skilld-mcp"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "rmcp",
  "schemars",
@@ -2000,7 +2027,7 @@ dependencies = [
 
 [[package]]
 name = "skilld-store"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",

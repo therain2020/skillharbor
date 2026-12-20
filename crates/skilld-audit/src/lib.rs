@@ -1,5 +1,6 @@
 //! Static compliance scanner for Agent Skills: rules, verdicts, evidence, quarantine.
 
+pub mod llm;
 pub mod permissions;
 pub mod rules;
 pub mod scan;

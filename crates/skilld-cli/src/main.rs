@@ -13,6 +13,7 @@ use skilld_index::{build_index, full_search, index_status, route, RouteOptions, 
 use skilld_install::{
     install_skill, list_installed, uninstall_skill, InstallOptions, InstallSource,
 };
+use skilld_mcp::{serve_stdio, ServerConfig};
 
 #[derive(Parser)]
 #[command(
@@ -149,6 +150,15 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Run the MCP stdio server exposing the five skill tools to agents
+    Serve {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        index_dir: Option<PathBuf>,
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -214,6 +224,11 @@ fn main() -> ExitCode {
             no_rerank,
             json,
         } => cmd_route(&query, k, budget, index_dir, no_dense, no_rerank, json),
+        Cmd::Serve {
+            root,
+            index_dir,
+            home,
+        } => cmd_serve(root, index_dir, home),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -547,4 +562,23 @@ fn cmd_route(
         }
     }
     Ok(())
+}
+
+fn cmd_serve(
+    root: Option<PathBuf>,
+    index_dir: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Result<(), String> {
+    let mut cfg = ServerConfig::from_env();
+    if let Some(r) = root {
+        cfg.root = r;
+    }
+    if let Some(i) = index_dir {
+        cfg.index_dir = i;
+    }
+    if let Some(h) = home {
+        cfg.home = h;
+    }
+    let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    rt.block_on(serve_stdio(cfg)).map_err(|e| e.to_string())
 }

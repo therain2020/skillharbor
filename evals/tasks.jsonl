@@ -1,0 +1,12 @@
+{"query": "write release notes from git history", "expected": ["changelog-writer"]}
+{"query": "generate a changelog grouped by Added Changed Fixed", "expected": ["changelog-writer"]}
+{"query": "draft a migration note for breaking changes", "expected": ["changelog-writer"]}
+{"query": "create a Microsoft Word document report", "expected": ["docx"]}
+{"query": "edit a docx file with tracked changes", "expected": ["docx"]}
+{"query": "apply heading styles in a Word document", "expected": ["docx"]}
+{"query": "design a landing page with strong typography", "expected": ["frontend-design"]}
+{"query": "build a polished web UI with consistent spacing", "expected": ["frontend-design"]}
+{"query": "check contrast and keyboard focus states", "expected": ["frontend-design"]}
+{"query": "find and install a missing agent skill", "expected": ["skill-ops"]}
+{"query": "search audit and install skills through MCP tools", "expected": ["skill-ops"]}
+{"query": "load a skill body on demand", "expected": ["skill-ops"]}
