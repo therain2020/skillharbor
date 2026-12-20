@@ -2,6 +2,10 @@
 
 All notable changes to `skillharbor` are documented here. Versions increment by 0.0.1 from 0.0.1.
 
+## 0.0.13 — 2026-12-20
+
+- E2E demo + eval recorded in `docs/E2E-DEMO.md`: init → dir + live GitHub sources → sync (with conflict) → static index → Pages site → MCP `skill_search / skill_load / skill_install / skill_list / skill_report_gap` → timeline. Workspace tests: 190 passing.
+
 ## 0.0.12 — 2026-12-20
 
 - Gap loop closed: MCP `skill_report_gap` records gaps (`gaps.jsonl` + ledger) with an issue title; CLI `harbor gap add|list|scaffold|resolve`; `skills/skill-ops` meta-skill updated to the harbor 5-tool flow.
