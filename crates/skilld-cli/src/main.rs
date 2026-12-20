@@ -304,6 +304,16 @@ enum Cmd {
         #[command(subcommand)]
         action: GapAction,
     },
+    /// Restore the most recent backup of an installed skill (rollback)
+    Rollback {
+        name: String,
+        #[arg(long, value_enum, default_value = "project")]
+        scope: ScopeArg,
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -519,6 +529,12 @@ fn main() -> ExitCode {
             tasks, root, index_dir, build, synthetic, k, budget, no_rerank, json,
         ),
         Cmd::Gap { action } => cmd_gap(action),
+        Cmd::Rollback {
+            name,
+            scope,
+            root,
+            json,
+        } => cmd_rollback(&name, scope.into(), root, json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -1155,6 +1171,94 @@ fn cmd_trace(id: &str, json: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("event not found: {id}"))?;
     print_events(std::slice::from_ref(&event), json)
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+fn cmd_rollback(name: &str, scope: Scope, root: Option<PathBuf>, json: bool) -> Result<(), String> {
+    let root = resolve_root(root, scope)?;
+    let mut lock = list_installed(&root).map_err(|e| e.to_string())?;
+    let entry = lock
+        .find(name)
+        .cloned()
+        .ok_or_else(|| format!("not installed: {name}"))?;
+    let backup_root = paths::backups_dir().join(name);
+    if !backup_root.exists() {
+        return Err(format!("no backup found for {name}"));
+    }
+    let mut backups: Vec<PathBuf> = std::fs::read_dir(&backup_root)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    backups.sort();
+    let latest = backups
+        .last()
+        .cloned()
+        .ok_or_else(|| format!("no backup found for {name}"))?;
+    let agent = Agent::parse(&entry.agent).unwrap_or(Agent::All);
+    let mut restored = Vec::new();
+    for dir in paths::skill_target_dirs(&root, agent) {
+        let dest = dir.join(name);
+        if dest.exists() {
+            std::fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        copy_dir_all(&latest, &dest).map_err(|e| e.to_string())?;
+        restored.push(dest);
+    }
+    let new_hash = hash_directory(&latest).map_err(|e| e.to_string())?;
+    let mut updated = entry;
+    updated.content_hash = new_hash.clone();
+    updated.installed_at = skilld_core::now_unix();
+    lock.upsert(updated);
+    lock.save(&root.join(skilld_core::lock::LOCKFILE_NAME))
+        .map_err(|e| e.to_string())?;
+    open_ledger()
+        .append(
+            "rollback",
+            "cli",
+            Some(name),
+            serde_json::json!({
+                "from_backup": latest.to_string_lossy(),
+                "content_hash": new_hash,
+                "restored": restored.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>(),
+            }),
+        )
+        .ok();
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "name": name,
+                "from_backup": latest.to_string_lossy(),
+                "content_hash": new_hash,
+            })
+        );
+    } else {
+        println!(
+            "rolled back {} to {} ({})",
+            name,
+            latest.display(),
+            new_hash
+        );
+    }
+    Ok(())
 }
 
 fn cmd_gap(action: GapAction) -> Result<(), String> {
