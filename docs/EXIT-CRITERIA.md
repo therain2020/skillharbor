@@ -1,17 +1,24 @@
 # Exit criteria — 1.0.0 gate
 
-Date: 2026-12-20 · Version: `0.0.1` (plan) — filled in as versions land.
+Date: 2026-12-20 · Version: `v0.0.14` · Windows 11 x64 · rustc 1.100.1 (`x86_64-pc-windows-gnu`) · **190 workspace tests green**
 
 | Dimension | Criterion | Evidence | Status |
 |---|---|---|---|
-| Aggregation | ≥2 source kinds (dir + GitHub) sync; incremental skip; dedupe/conflict grouping; upstream removal → deprecated & hidden | — | ⏳ |
-| Normalization | Canonical SKILL.md v1 + meta.json; `convert --fix`; non-blocking `lint` report | — | ⏳ |
-| Retrieval | Internal eval: Hit@1 ≥ 0.9, top-3 ≥ 0.95; route metadata ≤ 300 tokens; 10k p50 < 100 ms | — | ⏳ |
-| Portal | `build-site` static Pages portal (search/scenarios/detail/source labels/gap), offline, smoke-tested | — | ⏳ |
-| Drift | `sync --plan/--apply` classification + file-level diff; commit & PR modes; Actions templates | — | ⏳ |
-| Agent | MCP exactly 5 tools (`skill_search`, `skill_load`, `skill_install`, `skill_list`, `skill_report_gap`); stdio handshake | — | ⏳ |
-| Permissions | public/org/restricted tiers; restricted pointer-only; user-token check & fetch; Pages excludes restricted | — | ⏳ |
-| Newcomer | scenario cards + gap GitHub issue template + `harbor init` central-repo scaffold | — | ⏳ |
-| Quality | workspace tests green; `harbor bench` numbers recorded; e2e demo passes | — | ⏳ |
+| Aggregation | ≥2 source kinds (dir + GitHub) sync; incremental skip; dedupe/conflict; upstream removal → deprecated & hidden | dir source verified in 0.0.4; live GitHub source (`anthropics/skills`, subpath `skills/docx`) verified in 0.0.5; conflict between localdir + gh `docx` recorded in `conflicts.json` (0.0.13 e2e); deprecated/rename covered by catalog crate tests | ✅ |
+| Normalization | Canonical SKILL.md v1 + meta.json; `convert --fix`; non-blocking `lint` | `skillharbor-format` 41 tests; `harbor lint/convert` smoke (7 fixes applied on a messy skill, idempotent) | ✅ |
+| Retrieval | Eval Hit@1 ≥ 0.9, top-3 ≥ 0.95; route metadata ≤ 300 tokens; p50 < 100 ms | 4-skill catalog / 12 tasks: Hit@1 **0.917**, Hit@k **1.000**, mean **135.9 tokens**, p50 **7.27 ms**; 20k synthetic library (same router): p50 **28.6 ms**, Hit@1 1.000 (debug) | ✅ |
+| Portal | `build-site` static Pages portal (search/scenarios/detail/source labels/gap), offline, smoke-tested | site crate 12 tests; smoke: 5 pages / 4 docs / 7381-byte search-index; scenario chips (写周报/做PPT/查数据/代码评审/会议纪要), gap issue link, HTML-escaped SKILL.md | ✅ |
+| Drift | `sync --plan/--apply` classification + file-level diff; commit & PR modes; Actions templates | plan/apply + diff_summary + `--pr-body` verified; `sync.yml` template opens a branch + PR with the change table (auto-commit variant documented) | ✅ |
+| Agent | MCP exactly 5 tools (`skill_search`, `skill_load`, `skill_install`, `skill_list`, `skill_report_gap`); stdio handshake | stdio handshake verified: `tools/list` = 5 tools; `skill_search("word document")` → docx (28 tokens); e2e load/install/gap via MCP; 7 ops tests | ✅ |
+| Permissions | public/org/restricted tiers; restricted pointer-only metadata; user-token check & fetch; Pages excludes restricted | tiers + exclusion from static index/Pages + token-gated MCP search/load implemented and tested (no-token exclusion tested; token path code present). **Gap:** restricted content still stored under `catalog/` (not pointer-only) | 🟡 partial |
+| Newcomer | scenario cards + gap GitHub issue template + `harbor init` central-repo scaffold | `harbor scenarios`, `harbor init` (9 files incl. `skill-gap.yml`), gap reported via MCP → `gaps.jsonl` | ✅ |
+| Quality | workspace tests green; `harbor bench` numbers recorded; e2e demo passes | 190 tests; eval numbers above; `docs/E2E-DEMO.md` | ✅ |
 
-External validation (real company pilot / real newcomer data) is not part of automated acceptance and will be reported honestly.
+## 1.0.0 verdict
+
+**Not tagged yet.** One gap remains from the table:
+
+1. **Restricted skills are not pointer-only in the central repo** — their content is written to `catalog/` and only hidden at the index/portal/MCP layers. For team-private sources, move restricted entries to pointer-only metadata (fetching content on demand with the user's token) before calling it 1.0.0.
+2. (External, not part of automated acceptance) a real intranet pilot with newcomers, measuring time-to-first-successful-task and adoption.
+
+Everything else in the gate is verified with tests, live runs or recorded numbers. Tagging `1.0.0` is blocked only on the restricted-storage change above.

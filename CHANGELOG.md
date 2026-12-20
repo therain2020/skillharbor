@@ -2,6 +2,10 @@
 
 All notable changes to `skillharbor` are documented here. Versions increment by 0.0.1 from 0.0.1.
 
+## 0.0.14 — 2026-12-20
+
+- Documentation: rewritten README (EN + zh-CN) for the harbor product, `docs/DEPLOY-github-only.md`, `docs/E2E-DEMO.md`, updated `docs/EXIT-CRITERIA.md` (190 tests; 8/9 gate dimensions verified; 1.0.0 blocked on pointer-only storage for restricted skills).
+
 ## 0.0.13 — 2026-12-20
 
 - E2E demo + eval recorded in `docs/E2E-DEMO.md`: init → dir + live GitHub sources → sync (with conflict) → static index → Pages site → MCP `skill_search / skill_load / skill_install / skill_list / skill_report_gap` → timeline. Workspace tests: 190 passing.
