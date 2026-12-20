@@ -28,7 +28,7 @@ use skillharbor_install::publish::{publish_skill, registry_list};
 use skillharbor_install::sources::{default_registry_root, fetch_with_sources, load_sources};
 use skillharbor_install::{install_prepared, list_installed, uninstall_skill, InstallOptions};
 use skillharbor_mcp::{serve_stdio, ServerConfig};
-use skillharbor_site::{build_site, write_static_artifacts};
+use skillharbor_site::{build_site, load_scenarios, write_static_artifacts};
 use skillharbor_store::ledger::{summarize, why, Event, Ledger};
 use skillharbor_store::sign::{
     add_trusted_key, load_trusted_keys, signing_payload, verify_base64, verify_trusted, KeyPair,
@@ -257,6 +257,13 @@ enum Cmd {
         repo: Option<PathBuf>,
         #[arg(long)]
         out: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List scenario cards from scenarios.yaml (or built-in defaults)
+    Scenarios {
+        #[arg(long)]
+        repo: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -553,6 +560,7 @@ pub fn run() -> ExitCode {
             json,
         } => cmd_sync(repo, apply, source, offline, pr_body, json),
         Cmd::Init { dir, force, json } => cmd_init(&dir, force, json),
+        Cmd::Scenarios { repo, json } => cmd_scenarios(repo, json),
         Cmd::StaticIndex { repo, json } => cmd_static_index(repo, json),
         Cmd::BuildSite { repo, out, json } => cmd_build_site(repo, out, json),
         Cmd::Publish {
@@ -1752,6 +1760,22 @@ fn cmd_registry(action: RegistryAction) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+fn cmd_scenarios(repo: Option<PathBuf>, json: bool) -> Result<(), String> {
+    let repo = resolve_repo(repo)?;
+    let scenarios = load_scenarios(&repo);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&scenarios).map_err(|e| e.to_string())?
+        );
+    } else {
+        for s in &scenarios {
+            println!("{}\t{}\t{}", s.id, s.name, s.keywords.join(", "));
+        }
+    }
+    Ok(())
 }
 
 fn cmd_build_site(repo: Option<PathBuf>, out: Option<PathBuf>, json: bool) -> Result<(), String> {
