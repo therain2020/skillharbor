@@ -1,28 +1,37 @@
-# skilld roadmap
+# skillharbor roadmap
 
-Versions increment by `0.0.1`. Every version is tagged (`v0.0.1` … `v0.0.19`) with a CHANGELOG entry.
+Versions increment by `0.0.1` from `v0.0.1`. Every version is a demonstrable slice with a gate (fmt + clippy + tests + acceptance).
 
-| Version | Theme | Delivered |
+## A Baseline
+| Version | Theme | Deliverable |
 |---|---|---|
-| 0.0.1 | Skeleton & parsing | workspace, CLI, `SKILL.md` parser, directory hash, lockfile model, redaction, CI |
-| 0.0.2 | Install core | local/GitHub fetch, atomic install into `.claude/skills` + `.agents/skills`, lockfile, uninstall |
-| 0.0.3 | Audit gate v0 | 45-rule static pack, verdicts with evidence, quarantine, 12 malicious fixtures |
-| 0.0.4 | BM25 index | tantivy index, incremental rebuild, metadata-only search |
-| 0.0.5 | Hybrid retrieval | API embeddings + cache, RRF fusion |
-| 0.0.6 | Rerank & budget | API reranker with heuristic fallback, top-50 → top-k |
-| 0.0.7 | Routing | diversity dedupe, dependency expansion, hard token budget |
-| 0.0.8 | MCP read tools | rmcp 3.16 stdio server, 5 tools, `skill-ops` meta-skill |
-| 0.0.9 | MCP write gate | audit + policy + approval gating on install |
-| 0.0.10 | Event ledger | append-only JSONL, redaction, timeline/why/replay/trace |
-| 0.0.11 | Policy engine | allowlist/denylist, trust tiers, approvals |
-| 0.0.12 | Multi-source | named sources, `skills-sh:`, `private:`, `src:` specs |
-| 0.0.13 | Private registry | publish + registry list + private trust tier |
-| 0.0.14 | Signing | ed25519 keygen/sign/trust/verify |
-| 0.0.15 | LLM-assisted audit | optional classifier with cache + fallback |
-| 0.0.16 | Permissions | declared network/exec/fs checks + audit integration |
-| 0.0.17 | Bench harness | eval set, Hit@k/recall/latency/tokens, synthetic generator |
-| 0.0.18 | Self-evolution | gap log, scaffold candidate skill, resolve |
-| 0.0.19 | God view | rollback to backup + timeline/why/trace/replay |
-| 0.0.20 | Alignment | docs, exit-criteria read-out, release build |
+| 0.0.1 | Re-baseline | rename skilld → skillharbor (`harbor` binary, `HARBOR_*`, `~/.harbor`), version reset, tags reset, tests green |
+| 0.0.2 | Canonical format v1 | `skillharbor-format`: canonical SKILL.md schema + normalize + lint; `harbor lint`, `harbor convert --fix` |
+| 0.0.3 | Remove the gate | install default: no approval, no scan (`--scan` optional); MCP drop audit semantics; policy off by default |
 
-1.0.0 requires every criterion in [`EXIT-CRITERIA.md`](EXIT-CRITERIA.md) to be met with evidence.
+## B Aggregation
+| Version | Theme | Deliverable |
+|---|---|---|
+| 0.0.4 | sources.yaml + dir sync | `harbor source add/list/remove`; `harbor sync` (dir sources) → `catalog/` + meta.json + dedupe + `conflicts.json` |
+| 0.0.5 | GitHub source + incremental | skip unchanged sources by commit; added/changed/renamed/removed classification; `deprecated.json` |
+| 0.0.6 | Drift & PR mode | `sync-plan.json` with file-level diff; `--branch` / `--pr-body`; workflow templates (sync/pages); `harbor init` |
+
+## C Retrieval & Portal
+| Version | Theme | Deliverable |
+|---|---|---|
+| 0.0.7 | Catalog retrieval & routing | index catalog; BM25 + optional vectors + rerank + diversity + 300-token budget; `harbor search/route` |
+| 0.0.8 | Static search artifacts | `_index/manifest.json`, `search-index.json` (precomputed BM25), `stats.json` |
+| 0.0.9 | Pages portal | `harbor build-site` → static portal (search, scenario cards, detail pages, source labels, gap entry) |
+
+## D Agent & Governance
+| Version | Theme | Deliverable |
+|---|---|---|
+| 0.0.10 | MCP 5 tools | `skill_search` / `skill_load` / `skill_install` / `skill_list` / `skill_report_gap`; `harbor mcp --repo\|--dir`; updated `skill-ops` meta-skill |
+| 0.0.11 | Visibility inheritance | public/org/restricted tiers; restricted = pointer-only metadata; user-token permission check + fetch; Pages excludes restricted |
+| 0.0.12 | Gap loop | issue template + label workflow; `harbor gap list`; `scenarios.yaml` |
+
+## E Acceptance
+| Version | Theme | Deliverable |
+|---|---|---|
+| 0.0.13 | Bench & e2e | internal eval set; `harbor bench` (Hit@1/top3/tokens/p50); e2e demo (2 sources → sync → site → MCP → install → timeline) |
+| 0.0.14 | Docs & release | README (newcomer/admin/agent), `docs/DEPLOY-github-only.md`, `docs/EXIT-CRITERIA.md`, launch sync; 1.0.0 judgment |

@@ -1,6 +1,6 @@
 ---
 name: skill-ops
-description: Operate the skilld MCP server to find, audit, install and load Agent Skills on demand. Use when a task needs a capability that is not already installed.
+description: Operate the skillharbor MCP server to find, audit, install and load Agent Skills on demand. Use when a task needs a capability that is not already installed.
 version: 0.1.0
 license: MIT
 allowed-tools:
@@ -13,7 +13,7 @@ triggers:
   - find a skill
   - install a skill
   - skill missing
-  - skilld
+  - skillharbor
 permissions:
   network: false
   exec: []
@@ -22,7 +22,7 @@ permissions:
 
 # Skill Ops
 
-When a task needs a capability you do not have, use the skilld MCP tools instead of improvising.
+When a task needs a capability you do not have, use the skillharbor MCP tools instead of improvising.
 
 ## Rules
 

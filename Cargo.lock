@@ -1910,53 +1910,53 @@ dependencies = [
 ]
 
 [[package]]
-name = "skilld"
-version = "0.0.20"
+name = "skillharbor"
+version = "0.0.1"
 dependencies = [
  "clap",
  "serde",
  "serde_json",
- "skilld-audit",
- "skilld-bench",
- "skilld-core",
- "skilld-evolve",
- "skilld-index",
- "skilld-install",
- "skilld-mcp",
- "skilld-store",
+ "skillharbor-audit",
+ "skillharbor-bench",
+ "skillharbor-core",
+ "skillharbor-evolve",
+ "skillharbor-index",
+ "skillharbor-install",
+ "skillharbor-mcp",
+ "skillharbor-store",
  "tempfile",
  "tokio",
 ]
 
 [[package]]
-name = "skilld-audit"
-version = "0.0.20"
+name = "skillharbor-audit"
+version = "0.0.1"
 dependencies = [
  "regex",
  "reqwest",
  "serde",
  "serde_json",
- "skilld-core",
+ "skillharbor-core",
  "tempfile",
  "thiserror",
  "walkdir",
 ]
 
 [[package]]
-name = "skilld-bench"
-version = "0.0.20"
+name = "skillharbor-bench"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
- "skilld-core",
- "skilld-index",
+ "skillharbor-core",
+ "skillharbor-index",
  "tempfile",
  "thiserror",
 ]
 
 [[package]]
-name = "skilld-core"
-version = "0.0.20"
+name = "skillharbor-core"
+version = "0.0.1"
 dependencies = [
  "hex",
  "regex",
@@ -1969,27 +1969,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "skilld-evolve"
-version = "0.0.20"
+name = "skillharbor-evolve"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
- "skilld-core",
- "skilld-store",
+ "skillharbor-core",
+ "skillharbor-store",
  "tempfile",
  "thiserror",
 ]
 
 [[package]]
-name = "skilld-index"
-version = "0.0.20"
+name = "skillharbor-index"
+version = "0.0.1"
 dependencies = [
  "hex",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
- "skilld-core",
+ "skillharbor-core",
  "tantivy",
  "tempfile",
  "thiserror",
@@ -1997,14 +1997,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "skilld-install"
-version = "0.0.20"
+name = "skillharbor-install"
+version = "0.0.1"
 dependencies = [
  "flate2",
  "reqwest",
  "serde",
  "serde_json",
- "skilld-core",
+ "skillharbor-core",
  "tar",
  "tempfile",
  "thiserror",
@@ -2012,33 +2012,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "skilld-mcp"
-version = "0.0.20"
+name = "skillharbor-mcp"
+version = "0.0.1"
 dependencies = [
  "rmcp",
  "schemars",
  "serde",
  "serde_json",
- "skilld-audit",
- "skilld-core",
- "skilld-index",
- "skilld-install",
- "skilld-store",
+ "skillharbor-audit",
+ "skillharbor-core",
+ "skillharbor-index",
+ "skillharbor-install",
+ "skillharbor-store",
  "tempfile",
  "thiserror",
  "tokio",
 ]
 
 [[package]]
-name = "skilld-store"
-version = "0.0.20"
+name = "skillharbor-store"
+version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "rand 0.8.8",
  "serde",
  "serde_json",
- "skilld-core",
+ "skillharbor-core",
  "tempfile",
  "thiserror",
 ]

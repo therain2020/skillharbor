@@ -1,22 +1,22 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/skilld-core",
-    "crates/skilld-install",
-    "crates/skilld-audit",
-    "crates/skilld-index",
-    "crates/skilld-store",
-    "crates/skilld-mcp",
-    "crates/skilld-bench",
-    "crates/skilld-evolve",
-    "crates/skilld-cli",
+    "crates/skillharbor-core",
+    "crates/skillharbor-install",
+    "crates/skillharbor-audit",
+    "crates/skillharbor-index",
+    "crates/skillharbor-store",
+    "crates/skillharbor-mcp",
+    "crates/skillharbor-bench",
+    "crates/skillharbor-evolve",
+    "crates/skillharbor-cli",
 ]
 
 [workspace.package]
-version = "0.0.20"
+version = "0.0.1"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/therain2020/skilld"
+repository = "https://github.com/therain2020/skillharbor"
 rust-version = "1.88"
 
 [workspace.dependencies]

@@ -1,0 +1,23 @@
+[package]
+name = "skillharbor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Agent skill harbor: aggregate, normalize, route and deploy Agent Skills across agents"
+
+[dependencies]
+skillharbor-core = { path = "../skillharbor-core" }
+skillharbor-install = { path = "../skillharbor-install" }
+skillharbor-audit = { path = "../skillharbor-audit" }
+skillharbor-index = { path = "../skillharbor-index" }
+skillharbor-bench = { path = "../skillharbor-bench" }
+skillharbor-evolve = { path = "../skillharbor-evolve" }
+skillharbor-mcp = { path = "../skillharbor-mcp" }
+skillharbor-store = { path = "../skillharbor-store" }
+tokio.workspace = true
+tempfile.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "skillharbor-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Benchmark harness for skillharbor routing: Hit@k, recall, latency, token budget"
+
+[dependencies]
+skillharbor-core = { path = "../skillharbor-core" }
+skillharbor-index = { path = "../skillharbor-index" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

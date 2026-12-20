@@ -1,6 +1,6 @@
 /target/
 **/target/
-.skilld/
+.harbor/
 .DS_Store
 Thumbs.db
 *.log
