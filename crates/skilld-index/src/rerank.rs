@@ -23,8 +23,8 @@ pub struct ApiReranker {
 impl ApiReranker {
     pub fn from_env() -> Option<Self> {
         let url = env_value("SKILLD_RERANK_API_URL")?;
-        let model =
-            env_value("SKILLD_RERANK_API_MODEL").unwrap_or_else(|| DEFAULT_RERANK_MODEL.to_string());
+        let model = env_value("SKILLD_RERANK_API_MODEL")
+            .unwrap_or_else(|| DEFAULT_RERANK_MODEL.to_string());
         let api_key = env_value("SKILLD_RERANK_API_KEY");
         Some(Self::new(url, model, api_key))
     }
@@ -99,9 +99,13 @@ impl Reranker for HeuristicReranker {
         let query_trigrams = trigrams(&query.to_lowercase());
         let mut scores = Vec::with_capacity(docs.len());
         for doc in docs {
-            let (name_part, body_part) = doc
-                .split_once('\n')
-                .unwrap_or((doc.as_str(), doc.as_str()));
+            let (name_part, body_part) =
+                doc.split_once('\n').unwrap_or((doc.as_str(), doc.as_str()));
+            let trimmed_name = name_part.trim();
+            if !trimmed_name.is_empty() && trimmed_name.eq_ignore_ascii_case(query.trim()) {
+                scores.push(1.0);
+                continue;
+            }
             let name_tokens: HashSet<String> = tokenize(name_part).into_iter().collect();
             let body_tokens: HashSet<String> = tokenize(body_part).into_iter().collect();
             let mut weighted = 0.0f32;

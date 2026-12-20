@@ -94,10 +94,7 @@ pub(crate) fn build_schema() -> Schema {
 }
 
 pub(crate) fn index_exists(index_dir: &Path) -> bool {
-    index_dir
-        .join(INDEX_SUBDIR)
-        .join("meta.json")
-        .is_file()
+    index_dir.join(INDEX_SUBDIR).join("meta.json").is_file()
 }
 
 pub(crate) fn open_index(index_dir: &Path) -> Result<Index, IndexError> {
@@ -162,8 +159,8 @@ pub fn build_index(skills_root: &Path, index_dir: &Path) -> Result<IndexStats, I
 
     let mut dirs: Vec<PathBuf> = Vec::new();
     for entry in WalkDir::new(skills_root).follow_links(false) {
-        let entry = entry
-            .map_err(|e| IndexError::Other(format!("walk {}: {e}", skills_root.display())))?;
+        let entry =
+            entry.map_err(|e| IndexError::Other(format!("walk {}: {e}", skills_root.display())))?;
         if entry.file_type().is_dir() && entry.path().join(SKILL_FILE_NAME).is_file() {
             dirs.push(entry.into_path());
         }

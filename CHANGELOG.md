@@ -2,6 +2,12 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.4 — 2026-12-20
+
+- New `skilld-index` crate: tantivy BM25 index with incremental rebuild, metadata-only search, `IndexStatus`.
+- CLI: `skilld index build|status`, `skilld search <query>`.
+- 27 index tests incl. 800-skill perf smoke (build ~1.4s, 20 queries ~205ms in debug).
+
 ## 0.0.3 — 2026-12-20
 
 - New `skilld-audit` crate: 45-rule static rule pack across 9 categories, `Verdict` (allow/warn/deny) with line-level evidence, quarantine, permission risk listing.

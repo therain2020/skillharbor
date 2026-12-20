@@ -97,9 +97,7 @@ pub fn full_search(
         }
         out
     } else {
-        bm25.into_iter()
-            .map(|(score, doc)| (doc, score))
-            .collect()
+        bm25.into_iter().map(|(score, doc)| (doc, score)).collect()
     };
 
     let mut reranked = false;
@@ -248,7 +246,10 @@ pub(crate) fn rerank_text(doc: &DocRecord) -> String {
 pub(crate) fn preview_description(description: &str) -> String {
     let cleaned = description.replace(['\n', '\r'], " ");
     if cleaned.chars().count() > DESCRIPTION_PREVIEW_LIMIT {
-        let mut truncated: String = cleaned.chars().take(DESCRIPTION_PREVIEW_LIMIT - 3).collect();
+        let mut truncated: String = cleaned
+            .chars()
+            .take(DESCRIPTION_PREVIEW_LIMIT - 3)
+            .collect();
         truncated.push_str("...");
         truncated
     } else {

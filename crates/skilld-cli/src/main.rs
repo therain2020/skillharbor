@@ -8,6 +8,7 @@ use skilld_core::hash::hash_directory;
 use skilld_core::lock::Scope;
 use skilld_core::manifest::{SkillManifest, SKILL_FILE_NAME};
 use skilld_core::paths::{self, Agent};
+use skilld_index::{build_index, full_search, index_status, SearchOptions};
 use skilld_install::{
     install_skill, list_installed, uninstall_skill, InstallOptions, InstallSource,
 };
@@ -110,6 +111,41 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Build or inspect the local skill retrieval index
+    Index {
+        #[command(subcommand)]
+        action: IndexAction,
+    },
+    /// Search indexed skills; returns metadata only
+    Search {
+        query: String,
+        #[arg(short, long, default_value_t = 5)]
+        k: usize,
+        #[arg(long)]
+        index_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum IndexAction {
+    /// Build or incrementally refresh the index from a skills root
+    Build {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        index_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show index status
+    Status {
+        #[arg(long)]
+        index_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -134,6 +170,13 @@ fn main() -> ExitCode {
         Cmd::List { root, json } => cmd_list(root, json),
         Cmd::Audit { path, json } => cmd_audit(&path, json),
         Cmd::Quarantine { path, json } => cmd_quarantine(&path, json),
+        Cmd::Index { action } => cmd_index(action),
+        Cmd::Search {
+            query,
+            k,
+            index_dir,
+            json,
+        } => cmd_search(&query, k, index_dir, json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -336,6 +379,73 @@ fn cmd_quarantine(path: &Path, json: bool) -> Result<(), String> {
         );
     } else {
         println!("quarantined -> {}", dest.display());
+    }
+    Ok(())
+}
+
+fn cmd_index(action: IndexAction) -> Result<(), String> {
+    match action {
+        IndexAction::Build {
+            root,
+            index_dir,
+            json,
+        } => {
+            let skills_root = root.unwrap_or_else(paths::library_dir);
+            let idx = index_dir.unwrap_or_else(paths::index_dir);
+            let stats = build_index(&skills_root, &idx).map_err(|e| e.to_string())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&stats).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "indexed {} of {} skills ({} unchanged, {} removed) in {} ms",
+                    stats.indexed, stats.total, stats.skipped, stats.removed, stats.duration_ms
+                );
+            }
+            Ok(())
+        }
+        IndexAction::Status { index_dir, json } => {
+            let idx = index_dir.unwrap_or_else(paths::index_dir);
+            let status = index_status(&idx).map_err(|e| e.to_string())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&status).map_err(|e| e.to_string())?
+                );
+            } else if !status.exists {
+                println!("index not built ({})", idx.display());
+            } else {
+                println!(
+                    "index: {} docs, skills_root={:?}, last_built_unix={:?}",
+                    status.docs, status.skills_root, status.last_built_unix
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn cmd_search(query: &str, k: usize, index_dir: Option<PathBuf>, json: bool) -> Result<(), String> {
+    let idx = index_dir.unwrap_or_else(paths::index_dir);
+    let opts = SearchOptions {
+        k,
+        use_dense: false,
+        use_rerank: false,
+    };
+    let hits = full_search(&idx, query, &opts).map_err(|e| e.to_string())?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&hits).map_err(|e| e.to_string())?
+        );
+    } else if hits.is_empty() {
+        println!("no matches");
+    } else {
+        for h in &hits {
+            println!("{:.4}\t{}\t{}\t{}", h.score, h.name, h.description, h.path);
+        }
     }
     Ok(())
 }

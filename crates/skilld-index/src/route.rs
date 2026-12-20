@@ -103,7 +103,11 @@ fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
     }
 }
 
-pub fn route(index_dir: &Path, query: &str, opts: &RouteOptions) -> Result<RouteResult, IndexError> {
+pub fn route(
+    index_dir: &Path,
+    query: &str,
+    opts: &RouteOptions,
+) -> Result<RouteResult, IndexError> {
     let index = open_index(index_dir)?;
     let fields = Fields::from_schema(&index.schema())?;
     let reader = index.reader()?;
