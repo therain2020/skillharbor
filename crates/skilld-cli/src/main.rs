@@ -541,8 +541,8 @@ fn cmd_route(
         );
         for s in &res.skills {
             println!(
-                "{:.4}\t{}\t[{}] {} tokens\t{}\t{}",
-                s.score, s.name, s.estimated_tokens, s.reason, s.description
+                "{:.4}\t{}\t[{}] {} tokens\t{}",
+                s.score, s.name, s.reason, s.estimated_tokens, s.description
             );
         }
     }
