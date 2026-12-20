@@ -2,6 +2,12 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.5 — 2026-12-20
+
+- Hybrid retrieval: API-backed dense embeddings with on-disk cache, RRF fusion (`skilld-index`).
+- CLI: `skilld index build --vectors` (uses `SKILLD_EMBED_API_URL`, `SKILLD_EMBED_API_MODEL`, `SKILLD_EMBED_API_KEY`), `skilld search --no-dense` escape hatch.
+- Note: local ONNX inference is behind an optional future feature; windows-gnu has no prebuilt `ort` binaries, so API embeddings are the default path.
+
 ## 0.0.4 — 2026-12-20
 
 - New `skilld-index` crate: tantivy BM25 index with incremental rebuild, metadata-only search, `IndexStatus`.

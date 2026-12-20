@@ -8,6 +8,7 @@ use skilld_core::hash::hash_directory;
 use skilld_core::lock::Scope;
 use skilld_core::manifest::{SkillManifest, SKILL_FILE_NAME};
 use skilld_core::paths::{self, Agent};
+use skilld_index::embed::{build_vectors, ApiEmbedder, CachedEmbedder, Embedder};
 use skilld_index::{build_index, full_search, index_status, SearchOptions};
 use skilld_install::{
     install_skill, list_installed, uninstall_skill, InstallOptions, InstallSource,
@@ -123,6 +124,9 @@ enum Cmd {
         k: usize,
         #[arg(long)]
         index_dir: Option<PathBuf>,
+        /// Disable the dense (embedding) half of hybrid retrieval
+        #[arg(long)]
+        no_dense: bool,
         #[arg(long)]
         json: bool,
     },
@@ -136,6 +140,9 @@ enum IndexAction {
         root: Option<PathBuf>,
         #[arg(long)]
         index_dir: Option<PathBuf>,
+        /// Also build dense vectors using SKILLD_EMBED_API_URL
+        #[arg(long)]
+        vectors: bool,
         #[arg(long)]
         json: bool,
     },
@@ -175,8 +182,9 @@ fn main() -> ExitCode {
             query,
             k,
             index_dir,
+            no_dense,
             json,
-        } => cmd_search(&query, k, index_dir, json),
+        } => cmd_search(&query, k, index_dir, no_dense, json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -388,21 +396,38 @@ fn cmd_index(action: IndexAction) -> Result<(), String> {
         IndexAction::Build {
             root,
             index_dir,
+            vectors,
             json,
         } => {
             let skills_root = root.unwrap_or_else(paths::library_dir);
             let idx = index_dir.unwrap_or_else(paths::index_dir);
             let stats = build_index(&skills_root, &idx).map_err(|e| e.to_string())?;
+            let mut vector_count: Option<usize> = None;
+            if vectors {
+                let api = ApiEmbedder::from_env().ok_or_else(|| {
+                    "SKILLD_EMBED_API_URL is not set; cannot build dense vectors".to_string()
+                })?;
+                let cached = CachedEmbedder::new(api, paths::embed_cache_dir());
+                let embedder: &dyn Embedder = &cached;
+                vector_count = Some(build_vectors(&idx, embedder).map_err(|e| e.to_string())?);
+            }
             if json {
+                let mut out = serde_json::to_value(&stats).map_err(|e| e.to_string())?;
+                if let Some(n) = vector_count {
+                    out["vectors"] = serde_json::json!(n);
+                }
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&stats).map_err(|e| e.to_string())?
+                    serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
                 );
             } else {
                 println!(
                     "indexed {} of {} skills ({} unchanged, {} removed) in {} ms",
                     stats.indexed, stats.total, stats.skipped, stats.removed, stats.duration_ms
                 );
+                if let Some(n) = vector_count {
+                    println!("vectors: {n} skills embedded");
+                }
             }
             Ok(())
         }
@@ -427,11 +452,17 @@ fn cmd_index(action: IndexAction) -> Result<(), String> {
     }
 }
 
-fn cmd_search(query: &str, k: usize, index_dir: Option<PathBuf>, json: bool) -> Result<(), String> {
+fn cmd_search(
+    query: &str,
+    k: usize,
+    index_dir: Option<PathBuf>,
+    no_dense: bool,
+    json: bool,
+) -> Result<(), String> {
     let idx = index_dir.unwrap_or_else(paths::index_dir);
     let opts = SearchOptions {
         k,
-        use_dense: false,
+        use_dense: !no_dense,
         use_rerank: false,
     };
     let hits = full_search(&idx, query, &opts).map_err(|e| e.to_string())?;
