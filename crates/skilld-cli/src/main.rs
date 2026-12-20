@@ -1,10 +1,14 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use skilld_core::hash::hash_directory;
+use skilld_core::lock::Scope;
 use skilld_core::manifest::{SkillManifest, SKILL_FILE_NAME};
-use skilld_core::paths;
+use skilld_core::paths::{self, Agent};
+use skilld_install::{
+    install_skill, list_installed, uninstall_skill, InstallOptions, InstallSource,
+};
 
 #[derive(Parser)]
 #[command(
@@ -17,6 +21,38 @@ struct Cli {
     cmd: Cmd,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum AgentArg {
+    Claude,
+    Codex,
+    All,
+}
+
+impl From<AgentArg> for Agent {
+    fn from(a: AgentArg) -> Self {
+        match a {
+            AgentArg::Claude => Agent::Claude,
+            AgentArg::Codex => Agent::Codex,
+            AgentArg::All => Agent::All,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ScopeArg {
+    Project,
+    Global,
+}
+
+impl From<ScopeArg> for Scope {
+    fn from(s: ScopeArg) -> Self {
+        match s {
+            ScopeArg::Project => Scope::Project,
+            ScopeArg::Global => Scope::Global,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Parse a SKILL.md file or skill directory and print its manifest + content hash
@@ -26,6 +62,40 @@ enum Cmd {
     },
     /// Print environment and data directory status
     Doctor,
+    /// Install a skill from a local directory or a GitHub repo
+    Install {
+        /// Spec: local path, `local:<path>`, `owner/repo[@ref][:subpath]`, `owner/repo#subpath`
+        source: String,
+        #[arg(long, value_enum, default_value = "project")]
+        scope: ScopeArg,
+        #[arg(long, value_enum, default_value = "all")]
+        agent: AgentArg,
+        /// Override project root (project scope) or home dir (global scope)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Record an audit decision in the lockfile, e.g. `allow`
+        #[arg(long)]
+        audit: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Uninstall a skill and remove its lockfile entry
+    Uninstall {
+        name: String,
+        #[arg(long, value_enum, default_value = "project")]
+        scope: ScopeArg,
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List installed skills from skills-lock.json
+    List {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -33,6 +103,21 @@ fn main() -> ExitCode {
     let result = match cli.cmd {
         Cmd::Parse { path } => cmd_parse(&path),
         Cmd::Doctor => cmd_doctor(),
+        Cmd::Install {
+            source,
+            scope,
+            agent,
+            root,
+            audit,
+            json,
+        } => cmd_install(&source, scope.into(), agent.into(), root, audit, json),
+        Cmd::Uninstall {
+            name,
+            scope,
+            root,
+            json,
+        } => cmd_uninstall(&name, scope.into(), root, json),
+        Cmd::List { root, json } => cmd_list(root, json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -40,6 +125,16 @@ fn main() -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn resolve_root(root: Option<PathBuf>, scope: Scope) -> Result<PathBuf, String> {
+    if let Some(r) = root {
+        return Ok(r);
+    }
+    match scope {
+        Scope::Project => std::env::current_dir().map_err(|e| format!("cannot resolve cwd: {e}")),
+        Scope::Global => Ok(paths::home_dir()),
     }
 }
 
@@ -88,5 +183,92 @@ fn cmd_doctor() -> Result<(), String> {
         "{}",
         serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
     );
+    Ok(())
+}
+
+fn cmd_install(
+    source: &str,
+    scope: Scope,
+    agent: Agent,
+    root: Option<PathBuf>,
+    audit: Option<String>,
+    json: bool,
+) -> Result<(), String> {
+    let root = resolve_root(root, scope)?;
+    let src = InstallSource::parse(source).map_err(|e| e.to_string())?;
+    let opts = InstallOptions {
+        root,
+        scope,
+        agent,
+        audit,
+    };
+    let res = install_skill(&src, &opts).map_err(|e| e.to_string())?;
+    if json {
+        let out = serde_json::json!({
+            "name": res.name,
+            "installed_paths": res.installed_paths.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>(),
+            "content_hash": res.content_hash,
+            "source_commit": res.source_commit,
+            "replaced": res.replaced,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
+    } else {
+        let paths = res
+            .installed_paths
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("installed {} -> {} ({})", res.name, paths, res.content_hash);
+    }
+    Ok(())
+}
+
+fn cmd_uninstall(
+    name: &str,
+    scope: Scope,
+    root: Option<PathBuf>,
+    json: bool,
+) -> Result<(), String> {
+    let root = resolve_root(root, scope)?;
+    let removed = uninstall_skill(name, &root, scope).map_err(|e| e.to_string())?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&removed).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("uninstalled {} ({})", removed.name, removed.installed_path);
+    }
+    Ok(())
+}
+
+fn cmd_list(root: Option<PathBuf>, json: bool) -> Result<(), String> {
+    let root = match root {
+        Some(r) => r,
+        None => std::env::current_dir().map_err(|e| format!("cannot resolve cwd: {e}"))?,
+    };
+    let lock = list_installed(&root).map_err(|e| e.to_string())?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&lock).map_err(|e| e.to_string())?
+        );
+    } else if lock.skills.is_empty() {
+        println!("no skills installed in {}", root.display());
+    } else {
+        for s in &lock.skills {
+            println!(
+                "{}\t{}\t{}\t{}",
+                s.name,
+                s.installed_path,
+                s.source.describe(),
+                s.content_hash
+            );
+        }
+    }
     Ok(())
 }

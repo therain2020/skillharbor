@@ -1,0 +1,24 @@
+[package]
+name = "skilld-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "MCP server exposing skilld's five skill tools to agents"
+
+[dependencies]
+skilld-core = { path = "../skilld-core" }
+skilld-install = { path = "../skilld-install" }
+skilld-audit = { path = "../skilld-audit" }
+skilld-index = { path = "../skilld-index" }
+skilld-store = { path = "../skilld-store" }
+rmcp.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

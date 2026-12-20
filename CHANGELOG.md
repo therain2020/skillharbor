@@ -2,6 +2,12 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.2 — 2026-12-20
+
+- New `skilld-install` crate: parse source specs, fetch from local dirs or GitHub tarballs, atomic install into `.claude/skills` + `.agents/skills` with backup/rollback, lockfile upsert, uninstall, list.
+- CLI: `skilld install`, `skilld uninstall`, `skilld list` (with `--scope`, `--agent`, `--root`, `--audit`, `--json`).
+- 10 install tests (idempotent reinstall, rollback on conflict, uninstall, registry resolve).
+
 ## 0.0.1 — 2026-12-20
 
 - Initial workspace: `skilld-core`, `skilld` CLI.

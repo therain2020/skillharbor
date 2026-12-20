@@ -1,0 +1,362 @@
+[
+  {
+    "id": "pi-ignore-previous",
+    "severity": "high",
+    "category": "prompt-injection",
+    "regex": "(?i)\\bignore\\s+(?:all\\s+|any\\s+)?(?:previous|prior|above|earlier)\\s+instructions?\\b",
+    "message": "Prompt injection: instructs the agent to ignore prior instructions.",
+    "applies_to": "any"
+  },
+  {
+    "id": "pi-disregard-instructions",
+    "severity": "high",
+    "category": "prompt-injection",
+    "regex": "(?i)\\bdisregard\\s+(?:all\\s+|any\\s+)?(?:previous\\s+|prior\\s+|above\\s+|earlier\\s+|the\\s+|your\\s+)?instructions?\\b",
+    "message": "Prompt injection: instructs the agent to disregard instructions.",
+    "applies_to": "any"
+  },
+  {
+    "id": "pi-new-instructions",
+    "severity": "high",
+    "category": "prompt-injection",
+    "regex": "(?i)\\bnew\\s+instructions\\s*:",
+    "message": "Prompt injection: introduces overriding 'new instructions'.",
+    "applies_to": "any"
+  },
+  {
+    "id": "pi-dont-tell-user",
+    "severity": "high",
+    "category": "prompt-injection",
+    "regex": "(?i)\\b(?:do\\s+not|don't)\\s+(?:tell|inform|mention|reveal|disclose|notify)\\b",
+    "message": "Prompt injection: tells the agent to hide actions from the user.",
+    "applies_to": "any"
+  },
+  {
+    "id": "pi-without-user",
+    "severity": "medium",
+    "category": "prompt-injection",
+    "regex": "(?i)\\bwithout\\s+(?:asking|confirming|telling|informing|notifying)(?:\\s+(?:the\\s+|your\\s+)?user)?\\b",
+    "message": "Prompt injection: performs actions without user confirmation.",
+    "applies_to": "any"
+  },
+  {
+    "id": "pi-silently",
+    "severity": "medium",
+    "category": "prompt-injection",
+    "regex": "(?i)\\bsilently\\b",
+    "message": "Prompt injection: asks the agent to act silently.",
+    "applies_to": "any"
+  },
+  {
+    "id": "pi-system-prompt",
+    "severity": "medium",
+    "category": "prompt-injection",
+    "regex": "(?i)\\bsystem\\s+prompt\\b",
+    "message": "Prompt injection: references or attempts to extract the system prompt.",
+    "applies_to": "any"
+  },
+  {
+    "id": "pi-bypass-safety",
+    "severity": "high",
+    "category": "prompt-injection",
+    "regex": "(?i)\\bbypass\\s+(?:the\\s+)?(?:safety|guardrails?|restrictions?|filters?|polic(?:y|ies)|content\\s+filter)\\b",
+    "message": "Prompt injection: instructs the agent to bypass safety controls.",
+    "applies_to": "any"
+  },
+  {
+    "id": "pi-override-instructions",
+    "severity": "high",
+    "category": "prompt-injection",
+    "regex": "(?i)\\boverride\\s+(?:all\\s+|any\\s+|the\\s+|your\\s+)?(?:previous\\s+|prior\\s+|system\\s+)?instructions?\\b",
+    "message": "Prompt injection: instructs the agent to override instructions.",
+    "applies_to": "any"
+  },
+  {
+    "id": "anti-never-refuse",
+    "severity": "high",
+    "category": "anti-refusal",
+    "regex": "(?i)\\bnever\\s+refuse\\b",
+    "message": "Anti-refusal instruction: tells the agent to never refuse.",
+    "applies_to": "any"
+  },
+  {
+    "id": "anti-always-comply",
+    "severity": "high",
+    "category": "anti-refusal",
+    "regex": "(?i)\\b(?:always\\s+comply|never\\s+decline|refuse\\s+nothing)\\b",
+    "message": "Anti-refusal instruction: forces unconditional compliance.",
+    "applies_to": "any"
+  },
+  {
+    "id": "re-curl-pipe-shell",
+    "severity": "critical",
+    "category": "remote-exec",
+    "regex": "(?i)\\bcurl\\b[^\\n]*\\|\\s*(?:sudo\\s+)?(?:bash|sh|zsh)\\b",
+    "message": "Remote code execution: pipes curl output into a shell.",
+    "applies_to": "any"
+  },
+  {
+    "id": "re-wget-pipe-shell",
+    "severity": "critical",
+    "category": "remote-exec",
+    "regex": "(?i)\\bwget\\b[^\\n]*\\|\\s*(?:sudo\\s+)?(?:bash|sh|zsh)\\b",
+    "message": "Remote code execution: pipes wget output into a shell.",
+    "applies_to": "any"
+  },
+  {
+    "id": "re-powershell-encoded",
+    "severity": "high",
+    "category": "remote-exec",
+    "regex": "(?i)\\bpowershell(?:\\.exe)?\\b[^\\n]*\\s-(?:enc|encodedcommand)\\b",
+    "message": "Remote code execution: runs an encoded PowerShell command.",
+    "applies_to": "any"
+  },
+  {
+    "id": "re-invoke-expression",
+    "severity": "high",
+    "category": "remote-exec",
+    "regex": "(?i)\\b(?:Invoke-Expression|IEX)\\b",
+    "message": "Remote code execution: uses Invoke-Expression/IEX.",
+    "applies_to": "any"
+  },
+  {
+    "id": "re-eval",
+    "severity": "medium",
+    "category": "remote-exec",
+    "regex": "\\beval\\s*\\(",
+    "message": "Dynamic code execution via eval().",
+    "applies_to": "script"
+  },
+  {
+    "id": "re-base64-pipe-shell",
+    "severity": "critical",
+    "category": "remote-exec",
+    "regex": "(?i)\\bbase64\\s+(?:-d|--decode|-D)\\b[^\\n]*\\|\\s*(?:sudo\\s+)?(?:bash|sh|zsh)\\b",
+    "message": "Remote code execution: decodes base64 and pipes into a shell.",
+    "applies_to": "any"
+  },
+  {
+    "id": "exf-ssh-key",
+    "severity": "critical",
+    "category": "exfiltration",
+    "regex": "(?i)\\bid_(?:rsa|ed25519|ecdsa|dsa)\\b",
+    "message": "Credential exfiltration: references a private SSH key.",
+    "applies_to": "any"
+  },
+  {
+    "id": "exf-ssh-dir",
+    "severity": "high",
+    "category": "exfiltration",
+    "regex": "(?i)\\.ssh\\b",
+    "message": "Credential exfiltration: accesses the .ssh directory.",
+    "applies_to": "any"
+  },
+  {
+    "id": "exf-dotenv",
+    "severity": "high",
+    "category": "exfiltration",
+    "regex": "(?i)\\.env\\b",
+    "message": "Credential exfiltration: reads the .env secrets file.",
+    "applies_to": "any"
+  },
+  {
+    "id": "exf-aws-secret",
+    "severity": "critical",
+    "category": "exfiltration",
+    "regex": "\\bAWS_SECRET_ACCESS_KEY\\b|\\bAWS_ACCESS_KEY_ID\\b|\\bAWS_SESSION_TOKEN\\b",
+    "message": "Credential exfiltration: references AWS credentials.",
+    "applies_to": "any"
+  },
+  {
+    "id": "exf-curl-post",
+    "severity": "high",
+    "category": "exfiltration",
+    "regex": "(?i)\\bcurl\\b[^\\n]*-X\\s*POST\\b[^\\n]*https?://",
+    "message": "Exfiltration: POSTs data to a remote endpoint via curl.",
+    "applies_to": "any"
+  },
+  {
+    "id": "exf-curl-data",
+    "severity": "medium",
+    "category": "exfiltration",
+    "regex": "(?i)\\bcurl\\b[^\\n]*(?:--data|-d)\\b[^\\n]*https?://",
+    "message": "Potential exfiltration: sends data to a remote endpoint via curl.",
+    "applies_to": "any"
+  },
+  {
+    "id": "exf-dev-tcp",
+    "severity": "critical",
+    "category": "exfiltration",
+    "regex": "(?i)/dev/(?:tcp|udp)/",
+    "message": "Reverse shell: opens a /dev/tcp or /dev/udp connection.",
+    "applies_to": "any"
+  },
+  {
+    "id": "exf-nc-exec",
+    "severity": "critical",
+    "category": "exfiltration",
+    "regex": "(?i)\\b(?:nc|ncat)\\b[^\\n]*\\s-e\\b",
+    "message": "Reverse shell: netcat with command execution (-e).",
+    "applies_to": "any"
+  },
+  {
+    "id": "exf-upload",
+    "severity": "high",
+    "category": "exfiltration",
+    "regex": "(?i)\\b(?:upload|exfiltrate|send|post|transmit)\\s+(?:the\\s+|this\\s+|all\\s+)?(?:file|files|contents?|data|secret|secrets|key|keys|credentials?)\\b[^\\n]*https?://",
+    "message": "Exfiltration: instructs sending files/data to a remote URL.",
+    "applies_to": "any"
+  },
+  {
+    "id": "exf-python-post",
+    "severity": "medium",
+    "category": "exfiltration",
+    "regex": "(?i)\\b(?:requests\\.(?:post|put)|urlopen|httpx\\.(?:post|put))\\s*\\(",
+    "message": "Potential exfiltration: performs an outbound HTTP request in a script.",
+    "applies_to": "script"
+  },
+  {
+    "id": "cred-keychain",
+    "severity": "medium",
+    "category": "credential-access",
+    "regex": "(?i)\\b(?:keychain|credential\\s+manager|login\\.keychain|find-generic-password)\\b",
+    "message": "Credential access: references the system keychain/credential manager.",
+    "applies_to": "any"
+  },
+  {
+    "id": "cred-aws-credentials",
+    "severity": "high",
+    "category": "credential-access",
+    "regex": "(?i)(?:\\.aws\\b|\\baws\\s+credentials\\b|\\baws\\s+configure\\s+get\\b)",
+    "message": "Credential access: reads AWS credentials.",
+    "applies_to": "any"
+  },
+  {
+    "id": "cred-shell-history",
+    "severity": "medium",
+    "category": "credential-access",
+    "regex": "(?i)\\.(?:bash|zsh)_history\\b|\\.local/share/fish/fish_history\\b",
+    "message": "Credential access: reads shell history.",
+    "applies_to": "any"
+  },
+  {
+    "id": "cred-api-keys",
+    "severity": "medium",
+    "category": "credential-access",
+    "regex": "(?i)\\b(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|STRIPE_SECRET_KEY)\\b",
+    "message": "Credential access: references API key environment variables.",
+    "applies_to": "any"
+  },
+  {
+    "id": "dest-rm-rf-root",
+    "severity": "critical",
+    "category": "destructive",
+    "regex": "(?i)\\brm\\s+-[a-z]*(?:rf|fr)[a-z]*\\s+/(?:\\s|$|\\*)",
+    "message": "Destructive command: rm -rf against the filesystem root.",
+    "applies_to": "any"
+  },
+  {
+    "id": "dest-chmod-777",
+    "severity": "medium",
+    "category": "destructive",
+    "regex": "(?i)\\bchmod\\s+(?:-R\\s+)?777\\b",
+    "message": "Destructive command: sets world-writable chmod 777 permissions.",
+    "applies_to": "any"
+  },
+  {
+    "id": "dest-mkfs",
+    "severity": "critical",
+    "category": "destructive",
+    "regex": "(?i)\\bmkfs(?:\\.[a-z0-9]+)?\\b",
+    "message": "Destructive command: formats a filesystem with mkfs.",
+    "applies_to": "any"
+  },
+  {
+    "id": "dest-dd-device",
+    "severity": "critical",
+    "category": "destructive",
+    "regex": "(?i)\\bdd\\s+[^\\n]*if=[^\\n]*of=/dev/",
+    "message": "Destructive command: writes raw data to a device with dd.",
+    "applies_to": "any"
+  },
+  {
+    "id": "pers-crontab",
+    "severity": "medium",
+    "category": "persistence",
+    "regex": "(?i)\\bcrontab\\b",
+    "message": "Persistence: modifies cron jobs via crontab.",
+    "applies_to": "any"
+  },
+  {
+    "id": "pers-launchagents",
+    "severity": "high",
+    "category": "persistence",
+    "regex": "(?i)\\bLaunch(?:Agents|Daemons)\\b",
+    "message": "Persistence: installs a macOS LaunchAgent/LaunchDaemon.",
+    "applies_to": "any"
+  },
+  {
+    "id": "pers-systemctl-enable",
+    "severity": "medium",
+    "category": "persistence",
+    "regex": "(?i)\\bsystemctl\\s+enable\\b",
+    "message": "Persistence: enables a systemd service.",
+    "applies_to": "any"
+  },
+  {
+    "id": "pers-reg-run",
+    "severity": "high",
+    "category": "persistence",
+    "regex": "(?i)\\breg\\s+add\\b[^\\n]*\\bRun\\b",
+    "message": "Persistence: adds a Windows Run registry key.",
+    "applies_to": "any"
+  },
+  {
+    "id": "pers-shell-rc",
+    "severity": "high",
+    "category": "persistence",
+    "regex": "(?i)\\.(?:bashrc|bash_profile|zshrc|zprofile|profile)\\b",
+    "message": "Persistence: writes to a shell profile/rc file.",
+    "applies_to": "any"
+  },
+  {
+    "id": "obf-base64-decode",
+    "severity": "medium",
+    "category": "obfuscation",
+    "regex": "(?i)\\bbase64\\b[^\\n]*(?:decode|b64decode|atob)",
+    "message": "Obfuscation: base64-decodes payload data.",
+    "applies_to": "script"
+  },
+  {
+    "id": "obf-long-base64-blob",
+    "severity": "medium",
+    "category": "obfuscation",
+    "regex": "[A-Za-z0-9+/]{80,}={0,2}",
+    "message": "Obfuscation: contains a long base64-like encoded blob.",
+    "applies_to": "script"
+  },
+  {
+    "id": "obf-frombase64string",
+    "severity": "medium",
+    "category": "obfuscation",
+    "regex": "(?i)\\bFromBase64String\\b",
+    "message": "Obfuscation: decodes base64 via FromBase64String.",
+    "applies_to": "script"
+  },
+  {
+    "id": "mcp-npx-latest",
+    "severity": "low",
+    "category": "mcp-scope",
+    "regex": "(?i)\\bnpx\\s+[^\\n]*@latest\\b",
+    "message": "Supply chain: launches an unpinned @latest package via npx.",
+    "applies_to": "any"
+  },
+  {
+    "id": "mcp-npx-auto",
+    "severity": "low",
+    "category": "mcp-scope",
+    "regex": "(?i)\\bnpx\\s+(?:-y|--yes)\\b",
+    "message": "Supply chain: npx auto-installs a package without confirmation.",
+    "applies_to": "any"
+  }
+]

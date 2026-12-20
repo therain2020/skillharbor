@@ -1,0 +1,21 @@
+[package]
+name = "skilld-install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Skill fetching, installation, lockfile management and rollback for skilld"
+
+[dependencies]
+skilld-core = { path = "../skilld-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+reqwest.workspace = true
+flate2.workspace = true
+tar.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
