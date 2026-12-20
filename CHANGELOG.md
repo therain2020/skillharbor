@@ -2,6 +2,13 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.20 — 2026-12-20
+
+- Docs: README (EN + zh-CN), `docs/ROADMAP.md`, `docs/EXIT-CRITERIA.md` with measured evidence; launch package updated with real numbers.
+- 20,000-skill synthetic bench (release, CLI end-to-end): Hit@1/Hit@k 1.000, p50 28.6 ms, mean 146.2 tokens.
+- Release timings: cold start 16.5 ms, route 26.9 ms, local install 52.8 ms, rollback 29.9 ms, `why` 17.3 ms; live GitHub fetch verified (`anthropics/skills@main:skills/docx`).
+- 1.0.0 not tagged: blocked on a real-agent pass@1 benchmark run.
+
 ## 0.0.19 — 2026-12-20
 
 - God view v1: `skilld rollback <name>` restores the most recent install backup (updates lockfile hash, records ledger event), completing timeline / why / trace / replay / rollback.
