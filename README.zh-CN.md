@@ -73,7 +73,7 @@ harbor serve --repo <dir>           # MCP stdio server
 
 ## 当前状态
 
-`v0.0.14`：已打 tag `v0.0.1` … `v0.0.14`；190 个测试全绿。1.0 判定见 [`docs/EXIT-CRITERIA.md`](docs/EXIT-CRITERIA.md)。4 技能目录 12 题评测：**Hit@1 0.917 / Hit@k 1.000 / 均值 135.9 tokens / p50 7.3ms**；端到端演示见 [`docs/E2E-DEMO.md`](docs/E2E-DEMO.md)。
+`v1.0.0`：已打 tag `v0.0.1` … `v0.0.15` 与 `v1.0.0`；196 个测试全绿。1.0 判定见 [`docs/EXIT-CRITERIA.md`](docs/EXIT-CRITERIA.md)。4 技能目录 12 题评测：**Hit@1 0.917 / Hit@k 1.000 / 均值 135.9 tokens / p50 7.3ms**；端到端演示见 [`docs/E2E-DEMO.md`](docs/E2E-DEMO.md)。
 
 ## 构建
 

@@ -1,6 +1,6 @@
 # Exit criteria — 1.0.0 gate
 
-Date: 2026-12-20 · Version: `v0.0.14` · Windows 11 x64 · rustc 1.100.1 (`x86_64-pc-windows-gnu`) · **190 workspace tests green**
+Date: 2026-12-20 · Version: `v1.0.0` · Windows 11 x64 · rustc 1.100.1 (`x86_64-pc-windows-gnu`) · **196 workspace tests green**
 
 | Dimension | Criterion | Evidence | Status |
 |---|---|---|---|

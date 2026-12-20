@@ -2,6 +2,11 @@
 
 All notable changes to `skillharbor` are documented here. Versions increment by 0.0.1 from 0.0.1.
 
+## 1.0.0 — 2026-12-20
+
+- All automated exit criteria met (see `docs/EXIT-CRITERIA.md`): dir + live GitHub aggregation with incremental sync/dedupe/conflicts/deprecated; Canonical SKILL.md v1 normalize/lint; static-bm25 routing within a 300-token budget (eval Hit@1 0.917, Hit@k 1.000, mean 135.9 tokens, p50 7.3 ms); static Pages portal; drift plan/PR tooling; MCP 5 tools; visibility tiers with pointer-only restricted storage; gap loop and central-repo `init` scaffold; 196 workspace tests; e2e demo recorded.
+- Not part of automated acceptance: real intranet pilot with newcomers and a live restricted-repo token check.
+
 ## 0.0.15 — 2026-12-20
 
 - Restricted skills are pointer-only in the central repo: `catalog/_restricted/<name>.json` (metadata, no content); conflict variants for restricted sources become pointers under `catalog/_variants/`; visibility flips clean the old tier. 6 new catalog tests; workspace total 196 tests green.

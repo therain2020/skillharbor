@@ -91,7 +91,7 @@ Data directory (`~/.harbor`): `ledger/events.jsonl`, `gaps.jsonl`, `backups/`. T
 
 ## Current status
 
-`v0.0.14` — versions v0.0.1 … v0.0.14 tagged; 190 workspace tests. Read [`docs/EXIT-CRITERIA.md`](docs/EXIT-CRITERIA.md) for the 1.0.0 read-out (what is verified and what is still open). Eval on the 4-skill catalog (12 tasks): **Hit@1 0.917, Hit@k 1.000, mean 135.9 tokens, p50 7.3 ms**; E2E demo in [`docs/E2E-DEMO.md`](docs/E2E-DEMO.md).
+`v1.0.0` — versions v0.0.1 … v0.0.15 tagged, then v1.0.0; 196 workspace tests. Read [`docs/EXIT-CRITERIA.md`](docs/EXIT-CRITERIA.md) for the 1.0.0 read-out (what is verified and what is still open). Eval on the 4-skill catalog (12 tasks): **Hit@1 0.917, Hit@k 1.000, mean 135.9 tokens, p50 7.3 ms**; E2E demo in [`docs/E2E-DEMO.md`](docs/E2E-DEMO.md).
 
 ## Build
 
