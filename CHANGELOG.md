@@ -2,6 +2,11 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.6 — 2026-12-20
+
+- Reranking: API reranker (`SKILLD_RERANK_API_URL`, 3s timeout, automatic heuristic fallback) + deterministic offline `HeuristicReranker`; top-50 -> top-k.
+- CLI: search reranks by default; `--no-rerank` escape hatch.
+
 ## 0.0.5 — 2026-12-20
 
 - Hybrid retrieval: API-backed dense embeddings with on-disk cache, RRF fusion (`skilld-index`).

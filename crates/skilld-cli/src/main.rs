@@ -127,6 +127,9 @@ enum Cmd {
         /// Disable the dense (embedding) half of hybrid retrieval
         #[arg(long)]
         no_dense: bool,
+        /// Disable reranking (fell back to raw fused order)
+        #[arg(long)]
+        no_rerank: bool,
         #[arg(long)]
         json: bool,
     },
@@ -183,8 +186,9 @@ fn main() -> ExitCode {
             k,
             index_dir,
             no_dense,
+            no_rerank,
             json,
-        } => cmd_search(&query, k, index_dir, no_dense, json),
+        } => cmd_search(&query, k, index_dir, no_dense, no_rerank, json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -457,13 +461,14 @@ fn cmd_search(
     k: usize,
     index_dir: Option<PathBuf>,
     no_dense: bool,
+    no_rerank: bool,
     json: bool,
 ) -> Result<(), String> {
     let idx = index_dir.unwrap_or_else(paths::index_dir);
     let opts = SearchOptions {
         k,
         use_dense: !no_dense,
-        use_rerank: false,
+        use_rerank: !no_rerank,
     };
     let hits = full_search(&idx, query, &opts).map_err(|e| e.to_string())?;
     if json {
