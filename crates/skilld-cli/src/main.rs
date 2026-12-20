@@ -6,6 +6,7 @@ use skilld_audit::llm::{audit_dir_with_llm, LlmAuditor};
 use skilld_audit::permissions::{audit_dir_with_permissions, check_permissions};
 use skilld_audit::scan::{audit_dir, quarantine};
 use skilld_audit::Decision;
+use skilld_bench::{load_tasks, run_route_bench, run_synthetic_bench, BenchOptions};
 use skilld_core::hash::hash_directory;
 use skilld_core::lock::Scope;
 use skilld_core::manifest::{SkillManifest, SKILL_FILE_NAME};
@@ -272,6 +273,31 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Run the routing benchmark: Hit@1/Hit@k, recall, latency, token budget
+    Bench {
+        /// Tasks JSONL file (query + expected skill names)
+        #[arg(long)]
+        tasks: Option<PathBuf>,
+        /// Skills library root to index before running tasks
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        index_dir: Option<PathBuf>,
+        /// Build the index from --root before running tasks
+        #[arg(long)]
+        build: bool,
+        /// Run a self-contained synthetic benchmark with N generated skills
+        #[arg(long)]
+        synthetic: Option<usize>,
+        #[arg(short, long, default_value_t = 3)]
+        k: usize,
+        #[arg(long, default_value_t = 300)]
+        budget: usize,
+        #[arg(long)]
+        no_rerank: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -439,6 +465,19 @@ fn main() -> ExitCode {
             pubkey,
             json,
         } => cmd_verify(&path, sig, pubkey.as_deref(), json),
+        Cmd::Bench {
+            tasks,
+            root,
+            index_dir,
+            build,
+            synthetic,
+            k,
+            budget,
+            no_rerank,
+            json,
+        } => cmd_bench(
+            tasks, root, index_dir, build, synthetic, k, budget, no_rerank, json,
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -1075,6 +1114,65 @@ fn cmd_trace(id: &str, json: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("event not found: {id}"))?;
     print_events(std::slice::from_ref(&event), json)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_bench(
+    tasks: Option<PathBuf>,
+    root: Option<PathBuf>,
+    index_dir: Option<PathBuf>,
+    build: bool,
+    synthetic: Option<usize>,
+    k: usize,
+    budget: usize,
+    no_rerank: bool,
+    json: bool,
+) -> Result<(), String> {
+    let idx = index_dir.unwrap_or_else(paths::index_dir);
+    let opts = BenchOptions {
+        k,
+        token_budget: budget,
+        use_dense: false,
+        use_rerank: !no_rerank,
+    };
+    let report = if let Some(n) = synthetic {
+        let work = tempfile::tempdir().map_err(|e| e.to_string())?;
+        run_synthetic_bench(work.path(), &idx, n, &opts).map_err(|e| e.to_string())?
+    } else {
+        let tasks_path =
+            tasks.ok_or_else(|| "--tasks <jsonl> or --synthetic <N> is required".to_string())?;
+        let task_list = load_tasks(&tasks_path).map_err(|e| e.to_string())?;
+        let mut rep = if build {
+            let skills_root = root.unwrap_or_else(paths::library_dir);
+            let stats = build_index(&skills_root, &idx).map_err(|e| e.to_string())?;
+            let mut r = run_route_bench(&idx, &task_list, &opts).map_err(|e| e.to_string())?;
+            r.build_ms = Some(stats.duration_ms as f64);
+            r
+        } else {
+            run_route_bench(&idx, &task_list, &opts).map_err(|e| e.to_string())?
+        };
+        rep.build_ms = rep.build_ms.or(None);
+        rep
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "tasks: {}\thit@1: {:.3}\thit@k: {:.3}\trecall: {:.3}",
+            report.tasks, report.hit1, report.hitk, report.recall
+        );
+        println!(
+            "p50: {:.2} ms\tp95: {:.2} ms\tmean tokens: {:.1}\tstrategy: {}",
+            report.p50_ms, report.p95_ms, report.mean_tokens, report.strategy
+        );
+        if let Some(b) = report.build_ms {
+            println!("build: {:.1} ms", b);
+        }
+    }
+    Ok(())
 }
 
 fn cmd_keygen(out: Option<PathBuf>, json: bool) -> Result<(), String> {

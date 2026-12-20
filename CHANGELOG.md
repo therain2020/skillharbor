@@ -2,6 +2,11 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.17 — 2026-12-20
+
+- Benchmark harness: `skilld bench --tasks <jsonl> [--root --index-dir --build]` and `--synthetic N`; reports Hit@1, Hit@k, recall, p50/p95 latency, mean tokens, strategy, optional build ms.
+- `evals/library` (4 curated skills) and `evals/tasks.jsonl` (12 tasks) committed as the baseline eval set.
+
 ## 0.0.16 — 2026-12-20
 
 - Permission manifest enforcement: `skilld permissions <dir>` (declared network/exec/fs vs static usage violations); `skilld audit --permissions` upgrades violations to High findings (warn/approval).
