@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use common::write_skill;
-use skillharbor_index::embed::{build_vectors, cosine_similarity, rrf_fuse, CachedEmbedder, Embedder};
+use skillharbor_index::embed::{
+    build_vectors, cosine_similarity, rrf_fuse, CachedEmbedder, Embedder,
+};
 use skillharbor_index::{build_index, IndexError};
 use tempfile::tempdir;
 

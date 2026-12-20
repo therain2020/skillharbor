@@ -42,9 +42,9 @@ impl SkillManifest {
         let (frontmatter, body) = split_frontmatter(input)?;
         let raw: serde_yaml_ng::Value = serde_yaml_ng::from_str(frontmatter)?;
         let value = serde_json::to_value(&raw)?;
-        let obj = value
-            .as_object()
-            .ok_or_else(|| SkillharborError::Manifest("frontmatter must be a YAML mapping".into()))?;
+        let obj = value.as_object().ok_or_else(|| {
+            SkillharborError::Manifest("frontmatter must be a YAML mapping".into())
+        })?;
 
         let name = match obj.get("name") {
             Some(serde_json::Value::String(s)) => s.trim().to_string(),
@@ -173,7 +173,9 @@ fn opt_string(
     match obj.get(key) {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(serde_json::Value::String(s)) => Ok(Some(s.trim().to_string())),
-        Some(_) => Err(SkillharborError::Manifest(format!("`{key}` must be a string"))),
+        Some(_) => Err(SkillharborError::Manifest(format!(
+            "`{key}` must be a string"
+        ))),
     }
 }
 
@@ -239,6 +241,8 @@ fn parse_permissions(value: Option<&serde_json::Value>) -> Result<Permissions> {
                 .cloned()
                 .unwrap_or(serde_json::Value::Array(vec![])),
         )
-        .map_err(|_| SkillharborError::Manifest("`permissions.fs` must be a list of strings".into()))?,
+        .map_err(|_| {
+            SkillharborError::Manifest("`permissions.fs` must be a list of strings".into())
+        })?,
     })
 }

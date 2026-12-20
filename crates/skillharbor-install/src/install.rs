@@ -28,8 +28,11 @@ impl TempWorkDir {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("skillharbor-work-{}-{}-{n}", std::process::id(), nanos));
+        let path = std::env::temp_dir().join(format!(
+            "skillharbor-work-{}-{}-{n}",
+            std::process::id(),
+            nanos
+        ));
         std::fs::create_dir_all(&path)?;
         Ok(Self { path })
     }

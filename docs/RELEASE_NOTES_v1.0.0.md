@@ -16,7 +16,7 @@
 
 ## Evidence
 
-- **196** workspace tests green across 9 crates.
+- **196** workspace tests green across 12 workspace members (11 library crates + CLI).
 - Eval (4-skill catalog, 12 tasks): **Hit@1 0.917, Hit@k 1.000, mean 135.9 tokens (budget 300), p50 7.27 ms**.
 - Live GitHub source sync verified (`anthropics/skills`, subpath `skills/docx`).
 - End-to-end demo (init → dir + GitHub sources → sync with conflict → static index → site → MCP search/load/install/gap → timeline): `docs/E2E-DEMO.md`.
