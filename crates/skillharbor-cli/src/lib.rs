@@ -7,6 +7,7 @@ use skillharbor_audit::permissions::{audit_dir_with_permissions, check_permissio
 use skillharbor_audit::scan::{audit_dir, quarantine};
 use skillharbor_audit::Decision;
 use skillharbor_bench::{load_tasks, run_route_bench, run_synthetic_bench, BenchOptions};
+use skillharbor_catalog::init_central_repo;
 use skillharbor_catalog::sources::{
     add_source as catalog_add_source, load_sources as catalog_load_sources,
     remove_source as catalog_remove_source, SourceEntry as CatalogSourceEntry,
@@ -231,6 +232,15 @@ enum Cmd {
         offline: bool,
         #[arg(long)]
         pr_body: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Scaffold a harbor central repository (sources.yaml, workflows, ISSUE templates)
+    Init {
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        #[arg(long)]
+        force: bool,
         #[arg(long)]
         json: bool,
     },
@@ -517,6 +527,7 @@ pub fn run() -> ExitCode {
             pr_body,
             json,
         } => cmd_sync(repo, apply, source, offline, pr_body, json),
+        Cmd::Init { dir, force, json } => cmd_init(&dir, force, json),
         Cmd::Publish {
             path,
             registry,
@@ -1700,6 +1711,30 @@ fn cmd_registry(action: RegistryAction) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+fn cmd_init(dir: &Path, force: bool, json: bool) -> Result<(), String> {
+    let files = init_central_repo(dir, force).map_err(|e| e.to_string())?;
+    if json {
+        let out = serde_json::json!({
+            "dir": dir.to_string_lossy(),
+            "created": files,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "initialized harbor central repo at {} ({} files)",
+            dir.display(),
+            files.len()
+        );
+        for f in &files {
+            println!("  {f}");
+        }
+    }
+    Ok(())
 }
 
 fn resolve_repo(repo: Option<PathBuf>) -> Result<PathBuf, String> {

@@ -2,6 +2,11 @@
 
 All notable changes to `skillharbor` are documented here. Versions increment by 0.0.1 from 0.0.1.
 
+## 0.0.6 — 2026-12-20
+
+- `harbor init [<dir>] [--force]` scaffolds a harbor central repository: `sources.yaml`, `catalog/_index/.gitkeep`, `overrides.yaml`, `scenarios.yaml`, `.github/workflows/{sync,pages}.yml`, `.github/ISSUE_TEMPLATE/skill-gap.yml`, README, `.gitignore`.
+- Drift plan (`sync-plan.json`), `--pr-body`, and workflow templates complete the sync/drift tooling.
+
 ## 0.0.5 — 2026-12-20
 
 - GitHub source aggregation verified live: `harbor sync --apply` on `anthropics/skills` (subpath `skills/docx`) fetched the tarball, classified `added`, normalized into `catalog/docx`, updated manifest; unchanged sources are skipped via recorded commit state.
