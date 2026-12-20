@@ -1,0 +1,59 @@
+name: deploy-portal
+
+# Build the static skillharbor portal (site/) and deploy it to GitHub Pages.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  HARBOR_BIN_URL: "https://github.com/therain2020/skillharbor/releases/latest/download/harbor-linux-x64"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout central catalog
+        uses: actions/checkout@v4
+
+      - name: Install harbor
+        run: |
+          curl -fsSL "${HARBOR_BIN_URL}" -o /usr/local/bin/harbor
+          chmod +x /usr/local/bin/harbor
+          harbor --version
+
+      # `harbor build-site` ships in 0.0.9; until then emit a placeholder page.
+      - name: Build site
+        run: |
+          if harbor build-site --help >/dev/null 2>&1; then
+            harbor build-site --out site
+          else
+            echo "harbor build-site is not available in this release yet"
+            mkdir -p site
+            printf '<!doctype html><html><body><h1>skillharbor portal pending</h1></body></html>\n' > site/index.html
+          fi
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

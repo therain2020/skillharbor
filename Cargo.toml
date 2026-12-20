@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/skillharbor-core",
+    "crates/skillharbor-format",
+    "crates/skillharbor-catalog",
     "crates/skillharbor-install",
     "crates/skillharbor-audit",
     "crates/skillharbor-index",
@@ -13,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/therain2020/skillharbor"

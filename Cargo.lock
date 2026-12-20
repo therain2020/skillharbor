@@ -1911,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "clap",
  "serde",
@@ -1920,6 +1920,7 @@ dependencies = [
  "skillharbor-bench",
  "skillharbor-core",
  "skillharbor-evolve",
+ "skillharbor-format",
  "skillharbor-index",
  "skillharbor-install",
  "skillharbor-mcp",
@@ -1930,7 +1931,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-audit"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "regex",
  "reqwest",
@@ -1944,7 +1945,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-bench"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1955,8 +1956,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "skillharbor-catalog"
+version = "0.0.2"
+dependencies = [
+ "flate2",
+ "hex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "skillharbor-core",
+ "skillharbor-format",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "walkdir",
+]
+
+[[package]]
 name = "skillharbor-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "hex",
  "regex",
@@ -1970,7 +1990,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-evolve"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1981,8 +2001,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "skillharbor-format"
+version = "0.0.2"
+dependencies = [
+ "hex",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "skillharbor-core",
+ "tempfile",
+ "thiserror",
+ "walkdir",
+]
+
+[[package]]
 name = "skillharbor-index"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "hex",
  "reqwest",
@@ -1998,7 +2034,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-install"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "flate2",
  "reqwest",
@@ -2013,7 +2049,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-mcp"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "rmcp",
  "schemars",
@@ -2031,7 +2067,7 @@ dependencies = [
 
 [[package]]
 name = "skillharbor-store"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",

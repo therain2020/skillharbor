@@ -13,8 +13,11 @@ use skillharbor_core::manifest::{SkillManifest, SKILL_FILE_NAME};
 use skillharbor_core::paths::{self, Agent};
 use skillharbor_core::source::SourceRef;
 use skillharbor_evolve::{list_gaps, open_gaps, record_gap, resolve_gap, scaffold_skill};
+use skillharbor_format::{lint_dir, normalize_dir, normalize_str, Severity};
 use skillharbor_index::embed::{build_vectors, ApiEmbedder, CachedEmbedder, Embedder};
-use skillharbor_index::{build_index, full_search, index_status, route, RouteOptions, SearchOptions};
+use skillharbor_index::{
+    build_index, full_search, index_status, route, RouteOptions, SearchOptions,
+};
 use skillharbor_install::publish::{publish_skill, registry_list};
 use skillharbor_install::sources::{
     add_source, default_registry_root, fetch_with_sources, load_sources, remove_source,
@@ -35,7 +38,7 @@ use skillharbor_store::sign::{
 #[command(
     name = "harbor",
     version,
-    about = "Agent skill supply-chain engine: discover, audit, install, route"
+    about = "Agent skill harbor: aggregate, normalize, route and deploy Agent Skills"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -314,6 +317,20 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Check a skill against Canonical SKILL.md v1 (non-blocking spec lint)
+    Lint {
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Normalize a SKILL.md to the canonical v1 format (in place with --fix)
+    Convert {
+        path: PathBuf,
+        #[arg(long)]
+        fix: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -535,6 +552,8 @@ pub fn run() -> ExitCode {
             root,
             json,
         } => cmd_rollback(&name, scope.into(), root, json),
+        Cmd::Lint { path, json } => cmd_lint(&path, json),
+        Cmd::Convert { path, fix, json } => cmd_convert(&path, fix, json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -1171,6 +1190,88 @@ fn cmd_trace(id: &str, json: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("event not found: {id}"))?;
     print_events(std::slice::from_ref(&event), json)
+}
+
+fn cmd_lint(path: &Path, json: bool) -> Result<(), String> {
+    let report = lint_dir(path).map_err(|e| e.to_string())?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "{}: {} ({} issues)",
+            report.name,
+            if report.conforms {
+                "conforms"
+            } else {
+                "NON-CONFORMING"
+            },
+            report.issues.len()
+        );
+        for issue in &report.issues {
+            let tag = match issue.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            };
+            println!("  [{tag}] {} — {}", issue.field, issue.message);
+        }
+    }
+    Ok(())
+}
+
+fn cmd_convert(path: &Path, fix: bool, json: bool) -> Result<(), String> {
+    if fix {
+        let dir = if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            path.parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."))
+        };
+        let res = normalize_dir(&dir).map_err(|e| e.to_string())?;
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?
+            );
+        } else if res.changed {
+            println!(
+                "normalized {} ({} changes)",
+                dir.display(),
+                res.changes.len()
+            );
+            for c in &res.changes {
+                println!("  - {c}");
+            }
+        } else {
+            println!("already canonical: {}", dir.display());
+        }
+        Ok(())
+    } else {
+        let file = if path.is_dir() {
+            path.join(SKILL_FILE_NAME)
+        } else {
+            path.to_path_buf()
+        };
+        let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        let res = normalize_str(&text).map_err(|e| e.to_string())?;
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?
+            );
+        } else if res.changed {
+            println!("{} would change ({}):", file.display(), res.changes.len());
+            for c in &res.changes {
+                println!("  - {c}");
+            }
+        } else {
+            println!("already canonical: {}", file.display());
+        }
+        Ok(())
+    }
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {

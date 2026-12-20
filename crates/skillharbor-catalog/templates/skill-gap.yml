@@ -1,0 +1,31 @@
+name: Skill gap
+description: 提交一个缺失的 skill 需求，帮助补齐目录
+title: "[skill-gap] "
+labels: ["skill-gap"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        填写下面几项，维护者会评估是否把对应 skill 加入中央目录。
+  - type: textarea
+    id: goal
+    attributes:
+      label: 你想让 AI 做什么
+      placeholder: 例如：把会议录音整理成纪要，并自动提取待办事项
+    validations:
+      required: true
+  - type: input
+    id: current
+    attributes:
+      label: 现在用了哪个 skill
+      placeholder: 没有 / 现有 skill 名称
+  - type: input
+    id: origin
+    attributes:
+      label: 来源或团队
+      placeholder: 例如：数据分析团队 / 上游开源仓库
+  - type: textarea
+    id: expectation
+    attributes:
+      label: 期望
+      placeholder: 期望的输出格式、触发方式、示例输入

@@ -1,0 +1,191 @@
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::CatalogError;
+
+pub const CATALOG_DIR: &str = "catalog";
+pub const INDEX_DIR: &str = "catalog/_index";
+pub const VARIANTS_DIR: &str = "catalog/_variants";
+pub const MANIFEST_FILE: &str = "manifest.json";
+pub const CONFLICTS_FILE: &str = "conflicts.json";
+pub const DEPRECATED_FILE: &str = "deprecated.json";
+pub const SOURCES_STATE_FILE: &str = "sources_state.json";
+pub const SYNC_PLAN_FILE: &str = "sync-plan.json";
+pub const OVERRIDES_FILE: &str = "overrides.yaml";
+pub const MANIFEST_SCHEMA: u32 = 1;
+
+fn default_one() -> u32 {
+    1
+}
+
+pub(crate) fn default_visibility() -> String {
+    "org".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CatalogEntry {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub triggers: Vec<String>,
+    #[serde(default)]
+    pub scenarios: Vec<String>,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_commit: Option<String>,
+    pub content_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    #[serde(default = "default_visibility")]
+    pub visibility: String,
+    pub path: String,
+    pub synced_at: u64,
+    #[serde(default)]
+    pub deprecated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Manifest {
+    #[serde(default = "default_one")]
+    pub schema: u32,
+    #[serde(default)]
+    pub generated_at: u64,
+    #[serde(default)]
+    pub entries: Vec<CatalogEntry>,
+}
+
+impl Default for Manifest {
+    fn default() -> Self {
+        Self {
+            schema: MANIFEST_SCHEMA,
+            generated_at: 0,
+            entries: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ConflictEntry {
+    pub source: String,
+    pub content_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_commit: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Conflict {
+    pub name: String,
+    pub entries: Vec<ConflictEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_paths: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ConflictsFile {
+    #[serde(default)]
+    pub conflicts: Vec<Conflict>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DeprecatedEntry {
+    pub name: String,
+    pub source: String,
+    pub removed_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct DeprecatedFile {
+    #[serde(default)]
+    pub deprecated: Vec<DeprecatedEntry>,
+}
+
+pub fn catalog_dir(repo_root: &Path) -> PathBuf {
+    repo_root.join(CATALOG_DIR)
+}
+
+pub fn index_dir(repo_root: &Path) -> PathBuf {
+    repo_root.join(INDEX_DIR)
+}
+
+pub fn manifest_path(repo_root: &Path) -> PathBuf {
+    index_dir(repo_root).join(MANIFEST_FILE)
+}
+
+pub fn load_manifest(repo_root: &Path) -> Result<Manifest, CatalogError> {
+    let path = manifest_path(repo_root);
+    match read_json_opt::<Manifest>(&path)? {
+        Some(manifest) => Ok(Manifest {
+            schema: if manifest.schema == 0 {
+                MANIFEST_SCHEMA
+            } else {
+                manifest.schema
+            },
+            ..manifest
+        }),
+        None => Ok(Manifest::default()),
+    }
+}
+
+pub fn save_manifest(repo_root: &Path, manifest: &Manifest) -> Result<(), CatalogError> {
+    write_json(&manifest_path(repo_root), manifest)
+}
+
+pub fn load_conflicts(repo_root: &Path) -> Result<ConflictsFile, CatalogError> {
+    Ok(read_json_opt::<ConflictsFile>(&repo_root.join(CONFLICTS_FILE))?.unwrap_or_default())
+}
+
+pub fn save_conflicts(repo_root: &Path, conflicts: &ConflictsFile) -> Result<(), CatalogError> {
+    write_json(&repo_root.join(CONFLICTS_FILE), conflicts)
+}
+
+pub fn load_deprecated(repo_root: &Path) -> Result<DeprecatedFile, CatalogError> {
+    Ok(read_json_opt::<DeprecatedFile>(&repo_root.join(DEPRECATED_FILE))?.unwrap_or_default())
+}
+
+pub fn save_deprecated(repo_root: &Path, deprecated: &DeprecatedFile) -> Result<(), CatalogError> {
+    write_json(&repo_root.join(DEPRECATED_FILE), deprecated)
+}
+
+pub(crate) fn read_json_opt<T: for<'de> Deserialize<'de>>(
+    path: &Path,
+) -> Result<Option<T>, CatalogError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_str(text)?))
+}
+
+pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), CatalogError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut text = serde_json::to_string_pretty(value)?;
+    text.push('\n');
+    std::fs::write(path, text)?;
+    Ok(())
+}

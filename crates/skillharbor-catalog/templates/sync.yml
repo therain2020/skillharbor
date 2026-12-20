@@ -1,0 +1,65 @@
+name: sync-catalog
+
+# Pull skills from every source listed in sources.yaml into catalog/.
+# Hourly scheduled sync plus manual / repository_dispatch triggers.
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+  repository_dispatch:
+    types: [skill-sync]
+
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+env:
+  # Override with a repository variable to pin a specific harbor release.
+  HARBOR_BIN_URL: "https://github.com/therain2020/skillharbor/releases/latest/download/harbor-linux-x64"
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout central catalog
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install harbor
+        run: |
+          curl -fsSL "${HARBOR_BIN_URL}" -o /usr/local/bin/harbor
+          chmod +x /usr/local/bin/harbor
+          harbor --version
+
+      - name: Plan and apply sync
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: harbor sync --apply --pr-body sync-pr.md
+
+      # Drift mode: open a PR when the catalog changed instead of pushing to main.
+      - name: Open pull request when catalog changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet && git diff --cached --quiet && [ -z "$(git status --porcelain)" ]; then
+            echo "No catalog changes"
+            exit 0
+          fi
+          branch="sync/$(date -u +%Y%m%d-%H%M%S)"
+          git checkout -b "${branch}"
+          git add -A
+          git -c user.name="skillharbor[bot]" \
+              -c user.email="skillharbor[bot]@users.noreply.github.com" \
+              commit -m "sync: update catalog"
+          git push origin "${branch}"
+          gh pr create \
+            --title "sync: update catalog" \
+            --body-file sync-pr.md \
+            --base "${GITHUB_REF_NAME:-main}" \
+            --label sync
