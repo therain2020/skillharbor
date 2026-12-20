@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use skilld_audit::scan::{audit_dir, quarantine};
+use skilld_audit::Decision;
 use skilld_core::hash::hash_directory;
 use skilld_core::lock::Scope;
 use skilld_core::manifest::{SkillManifest, SKILL_FILE_NAME};
@@ -96,6 +98,18 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Statically audit a skill directory and print the compliance verdict
+    Audit {
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Copy a skill directory into the quarantine area
+    Quarantine {
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -118,6 +132,8 @@ fn main() -> ExitCode {
             json,
         } => cmd_uninstall(&name, scope.into(), root, json),
         Cmd::List { root, json } => cmd_list(root, json),
+        Cmd::Audit { path, json } => cmd_audit(&path, json),
+        Cmd::Quarantine { path, json } => cmd_quarantine(&path, json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -269,6 +285,57 @@ fn cmd_list(root: Option<PathBuf>, json: bool) -> Result<(), String> {
                 s.content_hash
             );
         }
+    }
+    Ok(())
+}
+
+fn cmd_audit(path: &Path, json: bool) -> Result<(), String> {
+    let verdict = audit_dir(path).map_err(|e| e.to_string())?;
+    let decision = match verdict.decision {
+        Decision::Allow => "allow",
+        Decision::Warn => "warn",
+        Decision::Deny => "deny",
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&verdict).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "decision: {} (score {}, files scanned: {})",
+            decision, verdict.score, verdict.scanned_files
+        );
+        for f in &verdict.findings {
+            println!(
+                "  [{}] {} {}:{} {} — {}",
+                f.severity.as_str(),
+                f.rule_id,
+                f.file,
+                f.line,
+                f.category,
+                f.excerpt
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_quarantine(path: &Path, json: bool) -> Result<(), String> {
+    let verdict = audit_dir(path).map_err(|e| e.to_string())?;
+    let dest = quarantine(path, &paths::quarantine_dir()).map_err(|e| e.to_string())?;
+    if json {
+        let out = serde_json::json!({
+            "quarantined_to": dest.to_string_lossy(),
+            "decision": verdict.decision,
+            "score": verdict.score,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("quarantined -> {}", dest.display());
     }
     Ok(())
 }

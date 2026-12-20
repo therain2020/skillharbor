@@ -2,6 +2,12 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.3 — 2026-12-20
+
+- New `skilld-audit` crate: 45-rule static rule pack across 9 categories, `Verdict` (allow/warn/deny) with line-level evidence, quarantine, permission risk listing.
+- 12 malicious fixtures under `fixtures/malicious/`; audit recall 12/12, benign false-positive rate 0.
+- CLI: `skilld audit <path>` (human + `--json`), `skilld quarantine <path>`.
+
 ## 0.0.2 — 2026-12-20
 
 - New `skilld-install` crate: parse source specs, fetch from local dirs or GitHub tarballs, atomic install into `.claude/skills` + `.agents/skills` with backup/rollback, lockfile upsert, uninstall, list.

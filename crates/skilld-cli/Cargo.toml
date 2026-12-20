@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 skilld-core = { path = "../skilld-core" }
 skilld-install = { path = "../skilld-install" }
+skilld-audit = { path = "../skilld-audit" }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -133,7 +133,10 @@ pub(crate) fn read_all_records(index: &Index) -> Result<Vec<DocRecord>, IndexErr
         return Ok(Vec::new());
     }
     let fields = Fields::from_schema(&index.schema())?;
-    let top = searcher.search(&AllQuery, &TopDocs::with_limit(num_docs as usize))?;
+    let top = searcher.search(
+        &AllQuery,
+        &TopDocs::with_limit(num_docs as usize).order_by_score(),
+    )?;
     let mut records = Vec::with_capacity(top.len());
     for (_, addr) in top {
         let doc: TantivyDocument = searcher.doc(addr)?;
@@ -188,10 +191,10 @@ pub fn build_index(skills_root: &Path, index_dir: &Path) -> Result<IndexStats, I
 
     let hashes_path = index_dir.join(HASHES_FILE);
     let old_hashes = load_hashes(&hashes_path)?;
-    let current_paths: HashSet<&str> = scanned.iter().map(|s| s.path.as_str()).collect();
+    let current_paths: HashSet<String> = scanned.iter().map(|s| s.path.clone()).collect();
     let removed_paths: Vec<String> = old_hashes
         .keys()
-        .filter(|p| !current_paths.contains(p.as_str()))
+        .filter(|path| !current_paths.contains(*path))
         .cloned()
         .collect();
 
@@ -298,7 +301,7 @@ fn related_for(skill: &ScannedSkill, names: &[String]) -> String {
     let own = skill.manifest.name.to_lowercase();
     let mut found: Vec<&str> = names
         .iter()
-        .filter(|name| name.as_str() != own && mentions_whole_token(&text, name))
+        .filter(|name| **name != own && mentions_whole_token(&text, name))
         .map(String::as_str)
         .collect();
     found.sort_unstable();

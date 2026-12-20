@@ -153,7 +153,10 @@ pub(crate) fn bm25_ranked(
     let query_obj = build_query(index, &fields, &sanitized);
     let reader = index.reader()?;
     let searcher = reader.searcher();
-    let top = searcher.search(query_obj.as_ref(), &TopDocs::with_limit(limit))?;
+    let top = searcher.search(
+        query_obj.as_ref(),
+        &TopDocs::with_limit(limit).order_by_score(),
+    )?;
     let mut out = Vec::with_capacity(top.len());
     for (score, addr) in top {
         let doc: TantivyDocument = searcher.doc(addr)?;
@@ -229,7 +232,7 @@ pub(crate) fn doc_by_name(
 ) -> Result<Option<DocRecord>, IndexError> {
     let term = Term::from_field_text(fields.name, name);
     let query = TermQuery::new(term, IndexRecordOption::Basic);
-    let top = searcher.search(&query, &TopDocs::with_limit(1))?;
+    let top = searcher.search(&query, &TopDocs::with_limit(1).order_by_score())?;
     let Some((_, addr)) = top.first() else {
         return Ok(None);
     };
