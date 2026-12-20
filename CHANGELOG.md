@@ -2,6 +2,10 @@
 
 All notable changes to `skillharbor` are documented here. Versions increment by 0.0.1 from 0.0.1.
 
+## 0.0.15 — 2026-12-20
+
+- Restricted skills are pointer-only in the central repo: `catalog/_restricted/<name>.json` (metadata, no content); conflict variants for restricted sources become pointers under `catalog/_variants/`; visibility flips clean the old tier. 6 new catalog tests; workspace total 196 tests green.
+
 ## 0.0.14 — 2026-12-20
 
 - Documentation: rewritten README (EN + zh-CN) for the harbor product, `docs/DEPLOY-github-only.md`, `docs/E2E-DEMO.md`, updated `docs/EXIT-CRITERIA.md` (190 tests; 8/9 gate dimensions verified; 1.0.0 blocked on pointer-only storage for restricted skills).

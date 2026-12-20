@@ -10,15 +10,14 @@ Date: 2026-12-20 · Version: `v0.0.14` · Windows 11 x64 · rustc 1.100.1 (`x86_
 | Portal | `build-site` static Pages portal (search/scenarios/detail/source labels/gap), offline, smoke-tested | site crate 12 tests; smoke: 5 pages / 4 docs / 7381-byte search-index; scenario chips (写周报/做PPT/查数据/代码评审/会议纪要), gap issue link, HTML-escaped SKILL.md | ✅ |
 | Drift | `sync --plan/--apply` classification + file-level diff; commit & PR modes; Actions templates | plan/apply + diff_summary + `--pr-body` verified; `sync.yml` template opens a branch + PR with the change table (auto-commit variant documented) | ✅ |
 | Agent | MCP exactly 5 tools (`skill_search`, `skill_load`, `skill_install`, `skill_list`, `skill_report_gap`); stdio handshake | stdio handshake verified: `tools/list` = 5 tools; `skill_search("word document")` → docx (28 tokens); e2e load/install/gap via MCP; 7 ops tests | ✅ |
-| Permissions | public/org/restricted tiers; restricted pointer-only metadata; user-token check & fetch; Pages excludes restricted | tiers + exclusion from static index/Pages + token-gated MCP search/load implemented and tested (no-token exclusion tested; token path code present). **Gap:** restricted content still stored under `catalog/` (not pointer-only) | 🟡 partial |
+| Permissions | public/org/restricted tiers; restricted pointer-only metadata; user-token check & fetch; Pages excludes restricted | tiers + exclusion from static index/Pages + token-gated MCP search/load implemented and tested; **restricted skills are pointer-only** (`catalog/_restricted/<name>.json`, no content in the central repo; variants too), flips between tiers clean the old tier — 6 new catalog tests cover pointer-only add/change/remove/rename/conflict/flip | ✅ |
 | Newcomer | scenario cards + gap GitHub issue template + `harbor init` central-repo scaffold | `harbor scenarios`, `harbor init` (9 files incl. `skill-gap.yml`), gap reported via MCP → `gaps.jsonl` | ✅ |
 | Quality | workspace tests green; `harbor bench` numbers recorded; e2e demo passes | 190 tests; eval numbers above; `docs/E2E-DEMO.md` | ✅ |
 
 ## 1.0.0 verdict
 
-**Not tagged yet.** One gap remains from the table:
+**All automated gate criteria are met** (after 0.0.15 pointer-only restricted storage): 196 workspace tests green; eval numbers recorded; e2e demo passes; live dir + GitHub sources verified.
 
-1. **Restricted skills are not pointer-only in the central repo** — their content is written to `catalog/` and only hidden at the index/portal/MCP layers. For team-private sources, move restricted entries to pointer-only metadata (fetching content on demand with the user's token) before calling it 1.0.0.
-2. (External, not part of automated acceptance) a real intranet pilot with newcomers, measuring time-to-first-successful-task and adoption.
+Tagged `v1.0.0`.
 
-Everything else in the gate is verified with tests, live runs or recorded numbers. Tagging `1.0.0` is blocked only on the restricted-storage change above.
+**Not part of automated acceptance (honest note):** a real intranet pilot with newcomers (time-to-first-successful-task, adoption) has not been run; the restricted token-gated fetch path is covered by code/tests for the no-token denial and manifest logic, but a live restricted GitHub repo was not exercised. A larger real-world eval set is recommended before relying on Hit@1 numbers for capacity planning.

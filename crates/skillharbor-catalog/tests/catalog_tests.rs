@@ -30,6 +30,26 @@ fn cfg_with(sources: Vec<SourceEntry>) -> SourceConfig {
     SourceConfig { sources }
 }
 
+fn write_body_skill(root: &Path, rel: &str, name: &str, desc: &str, marker: &str) {
+    let dir = root.join(rel);
+    fs::create_dir_all(&dir).unwrap();
+    let content = format!(
+        "---\nname: {name}\ndescription: {desc}\nversion: 0.1.0\nlicense: MIT\ntriggers:\n  - {name}\n---\n# {name}\n\n{marker}\n"
+    );
+    fs::write(dir.join("SKILL.md"), content).unwrap();
+}
+
+fn restricted_source(name: &str, location: &Path) -> SourceEntry {
+    SourceEntry {
+        visibility: "restricted".to_string(),
+        ..dir_source(name, location)
+    }
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
 #[test]
 fn sources_add_list_remove_roundtrip() {
     let tmp = TempDir::new().unwrap();
@@ -392,6 +412,405 @@ fn init_central_repo_scaffold() {
     ));
     let again = init_central_repo(&target, true).unwrap();
     assert_eq!(again, created);
+}
+
+#[test]
+fn restricted_source_writes_pointer_only() {
+    let repo = TempDir::new().unwrap();
+    let src = TempDir::new().unwrap();
+    write_body_skill(
+        src.path(),
+        "secret-skill",
+        "secret-skill",
+        "Secret skill",
+        "SECRET BODY TEXT marker",
+    );
+
+    let cfg = cfg_with(vec![restricted_source("secret-team", src.path())]);
+    let opts = SyncOptions::new(repo.path().to_path_buf());
+
+    let plan = plan_sync(&cfg, &opts).unwrap();
+    assert_eq!(plan.changes.iter().filter(|c| c.kind == "added").count(), 1);
+    let stats = apply_sync(&cfg, &plan, &opts).unwrap();
+    assert_eq!(stats.added, 1);
+
+    let catalog_skill = repo.path().join("catalog/secret-skill");
+    assert!(
+        !catalog_skill.exists(),
+        "restricted skill must not be copied into catalog/"
+    );
+    assert!(!catalog_skill.join("SKILL.md").exists());
+    assert!(!catalog_skill.join("meta.json").exists());
+
+    let pointer_path = repo.path().join("catalog/_restricted/secret-skill.json");
+    assert!(pointer_path.is_file(), "missing restricted pointer file");
+    let pointer_text = fs::read_to_string(&pointer_path).unwrap();
+    assert!(
+        !pointer_text.contains("SECRET BODY TEXT"),
+        "pointer must not contain skill body: {pointer_text}"
+    );
+    let pointer = read_json(&pointer_path);
+    assert_eq!(pointer["name"], "secret-skill");
+    assert_eq!(pointer["visibility"], "restricted");
+    assert_eq!(pointer["pointer"], true);
+    assert_eq!(pointer["source"], "secret-team");
+    assert_eq!(pointer["source_path"], "secret-skill");
+    assert_eq!(pointer["schema"], 1);
+    assert!(pointer["content_hash"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
+
+    let manifest = load_manifest(repo.path()).unwrap();
+    assert_eq!(manifest.entries.len(), 1);
+    let entry = &manifest.entries[0];
+    assert_eq!(entry.name, "secret-skill");
+    assert_eq!(entry.visibility, "restricted");
+    assert_eq!(entry.path, "catalog/_restricted/secret-skill.json");
+    assert_eq!(
+        entry.content_hash,
+        pointer["content_hash"].as_str().unwrap()
+    );
+    assert_eq!(entry.source, "secret-team");
+    assert_eq!(entry.source_path.as_deref(), Some("secret-skill"));
+}
+
+#[test]
+fn restricted_change_and_remove() {
+    let repo = TempDir::new().unwrap();
+    let src = TempDir::new().unwrap();
+    write_body_skill(
+        src.path(),
+        "secret-skill",
+        "secret-skill",
+        "Secret skill",
+        "SECRET BODY TEXT v1",
+    );
+
+    let cfg = cfg_with(vec![restricted_source("secret-team", src.path())]);
+    let opts = SyncOptions::new(repo.path().to_path_buf());
+
+    let plan = plan_sync(&cfg, &opts).unwrap();
+    apply_sync(&cfg, &plan, &opts).unwrap();
+    let pointer_path = repo.path().join("catalog/_restricted/secret-skill.json");
+    let hash1 = read_json(&pointer_path)["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    write_body_skill(
+        src.path(),
+        "secret-skill",
+        "secret-skill",
+        "Secret skill",
+        "SECRET BODY TEXT v2 changed",
+    );
+    let plan2 = plan_sync(&cfg, &opts).unwrap();
+    assert_eq!(
+        plan2
+            .changes
+            .iter()
+            .filter(|c| c.kind == "changed" && c.name == "secret-skill")
+            .count(),
+        1
+    );
+    let stats2 = apply_sync(&cfg, &plan2, &opts).unwrap();
+    assert_eq!(stats2.changed, 1);
+    assert!(!repo.path().join("catalog/secret-skill").exists());
+    assert!(pointer_path.is_file());
+    let pointer2_text = fs::read_to_string(&pointer_path).unwrap();
+    assert!(!pointer2_text.contains("SECRET BODY TEXT"));
+    let pointer2 = read_json(&pointer_path);
+    let hash2 = pointer2["content_hash"].as_str().unwrap().to_string();
+    assert_ne!(hash1, hash2);
+    let manifest2 = load_manifest(repo.path()).unwrap();
+    assert_eq!(manifest2.entries.len(), 1);
+    assert_eq!(manifest2.entries[0].content_hash, hash2);
+    assert_eq!(
+        manifest2.entries[0].path,
+        "catalog/_restricted/secret-skill.json"
+    );
+
+    fs::remove_dir_all(src.path().join("secret-skill")).unwrap();
+    let plan3 = plan_sync(&cfg, &opts).unwrap();
+    assert_eq!(
+        plan3
+            .changes
+            .iter()
+            .filter(|c| c.kind == "removed" && c.name == "secret-skill")
+            .count(),
+        1
+    );
+    let stats3 = apply_sync(&cfg, &plan3, &opts).unwrap();
+    assert_eq!(stats3.removed, 1);
+    assert!(!pointer_path.exists(), "pointer should be removed");
+    let manifest3 = load_manifest(repo.path()).unwrap();
+    assert!(manifest3.entries.iter().all(|e| e.name != "secret-skill"));
+    let deprecated = load_deprecated(repo.path()).unwrap();
+    assert!(deprecated
+        .deprecated
+        .iter()
+        .any(|d| d.name == "secret-skill"));
+}
+
+#[test]
+fn mixed_sources_visibility() {
+    let repo = TempDir::new().unwrap();
+    let open_src = TempDir::new().unwrap();
+    let secret_src = TempDir::new().unwrap();
+    write_body_skill(
+        open_src.path(),
+        "shared-name",
+        "shared-name",
+        "Open skill",
+        "Open body text",
+    );
+    write_body_skill(
+        secret_src.path(),
+        "secret-skill",
+        "secret-skill",
+        "Secret skill",
+        "SECRET BODY TEXT",
+    );
+
+    let cfg = cfg_with(vec![
+        dir_source("open", open_src.path()),
+        restricted_source("secret-team", secret_src.path()),
+    ]);
+    let opts = SyncOptions::new(repo.path().to_path_buf());
+    let plan = plan_sync(&cfg, &opts).unwrap();
+    let stats = apply_sync(&cfg, &plan, &opts).unwrap();
+    assert_eq!(stats.added, 2);
+    assert_eq!(stats.manifest_entries, 2);
+
+    let open_md = fs::read_to_string(repo.path().join("catalog/shared-name/SKILL.md")).unwrap();
+    assert!(open_md.contains("Open body text"));
+    assert!(repo.path().join("catalog/shared-name/meta.json").is_file());
+
+    assert!(!repo.path().join("catalog/secret-skill").exists());
+    let pointer_path = repo.path().join("catalog/_restricted/secret-skill.json");
+    assert!(pointer_path.is_file());
+
+    let manifest = load_manifest(repo.path()).unwrap();
+    let shared = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "shared-name")
+        .unwrap();
+    assert_eq!(shared.path, "catalog/shared-name");
+    assert_ne!(shared.visibility, "restricted");
+    let secret = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "secret-skill")
+        .unwrap();
+    assert_eq!(secret.path, "catalog/_restricted/secret-skill.json");
+    assert_eq!(secret.visibility, "restricted");
+}
+
+#[test]
+fn nonrestricted_then_restricted_cleans_directory() {
+    let repo = TempDir::new().unwrap();
+    let src = TempDir::new().unwrap();
+    write_body_skill(
+        src.path(),
+        "flipper",
+        "flipper",
+        "Flipper skill",
+        "SECRET BODY TEXT v1",
+    );
+
+    let mut entry = dir_source("team-a", src.path());
+    let cfg_org = cfg_with(vec![entry.clone()]);
+    let cfg_restricted = cfg_with(vec![{
+        entry.visibility = "restricted".to_string();
+        entry.clone()
+    }]);
+    let cfg_org_again = cfg_with(vec![{
+        entry.visibility = "org".to_string();
+        entry.clone()
+    }]);
+    let opts = SyncOptions::new(repo.path().to_path_buf());
+
+    let plan = plan_sync(&cfg_org, &opts).unwrap();
+    apply_sync(&cfg_org, &plan, &opts).unwrap();
+    assert!(repo.path().join("catalog/flipper/SKILL.md").is_file());
+    assert!(!repo
+        .path()
+        .join("catalog/_restricted/flipper.json")
+        .exists());
+
+    // Flip source visibility to restricted with changed content.
+    write_body_skill(
+        src.path(),
+        "flipper",
+        "flipper",
+        "Flipper skill",
+        "SECRET BODY TEXT v2",
+    );
+    let plan2 = plan_sync(&cfg_restricted, &opts).unwrap();
+    assert!(plan2
+        .changes
+        .iter()
+        .any(|c| c.name == "flipper" && c.kind == "changed"));
+    apply_sync(&cfg_restricted, &plan2, &opts).unwrap();
+    assert!(
+        !repo.path().join("catalog/flipper").exists(),
+        "old catalog dir must be removed when skill becomes restricted"
+    );
+    let pointer_path = repo.path().join("catalog/_restricted/flipper.json");
+    assert!(pointer_path.is_file());
+    assert!(!fs::read_to_string(&pointer_path)
+        .unwrap()
+        .contains("SECRET BODY TEXT"));
+    let manifest = load_manifest(repo.path()).unwrap();
+    assert_eq!(manifest.entries.len(), 1);
+    assert_eq!(manifest.entries[0].path, "catalog/_restricted/flipper.json");
+    assert_eq!(manifest.entries[0].visibility, "restricted");
+
+    // Flip back to org with changed content.
+    write_body_skill(
+        src.path(),
+        "flipper",
+        "flipper",
+        "Flipper skill",
+        "Open body text v3",
+    );
+    let plan3 = plan_sync(&cfg_org_again, &opts).unwrap();
+    assert!(plan3
+        .changes
+        .iter()
+        .any(|c| c.name == "flipper" && c.kind == "changed"));
+    apply_sync(&cfg_org_again, &plan3, &opts).unwrap();
+    assert!(repo.path().join("catalog/flipper/SKILL.md").is_file());
+    assert!(!pointer_path.exists());
+    let manifest3 = load_manifest(repo.path()).unwrap();
+    assert_eq!(manifest3.entries.len(), 1);
+    assert_eq!(manifest3.entries[0].path, "catalog/flipper");
+    assert_eq!(manifest3.entries[0].visibility, "org");
+}
+
+#[test]
+fn restricted_conflict_winner_and_variant() {
+    let repo = TempDir::new().unwrap();
+    let open_src = TempDir::new().unwrap();
+    let secret_src = TempDir::new().unwrap();
+    write_body_skill(
+        open_src.path(),
+        "shared",
+        "shared",
+        "Shared from open",
+        "Open variant body",
+    );
+    write_body_skill(
+        secret_src.path(),
+        "shared",
+        "shared",
+        "Shared from secret",
+        "SECRET CONFLICT BODY",
+    );
+    fs::write(
+        repo.path().join("overrides.yaml"),
+        "recommend:\n  shared: secret-team\n",
+    )
+    .unwrap();
+
+    let cfg = cfg_with(vec![
+        dir_source("open", open_src.path()),
+        restricted_source("secret-team", secret_src.path()),
+    ]);
+    let opts = SyncOptions::new(repo.path().to_path_buf());
+    let plan = plan_sync(&cfg, &opts).unwrap();
+    assert_eq!(plan.conflicts.len(), 1);
+    assert_eq!(
+        plan.conflicts[0].recommended.as_deref(),
+        Some("secret-team")
+    );
+
+    let stats = apply_sync(&cfg, &plan, &opts).unwrap();
+    assert_eq!(stats.conflicts, 1);
+    assert!(
+        !repo.path().join("catalog/shared").exists(),
+        "restricted winner must not be copied into catalog/"
+    );
+    let pointer_path = repo.path().join("catalog/_restricted/shared.json");
+    assert!(pointer_path.is_file());
+    assert!(!fs::read_to_string(&pointer_path)
+        .unwrap()
+        .contains("SECRET CONFLICT BODY"));
+    let variant_dir = repo.path().join("catalog/_variants/open--shared");
+    assert!(variant_dir.join("SKILL.md").is_file());
+    assert!(fs::read_to_string(variant_dir.join("SKILL.md"))
+        .unwrap()
+        .contains("Open variant body"));
+
+    let conflicts = load_conflicts(repo.path()).unwrap();
+    let variant_paths = conflicts.conflicts[0].variant_paths.as_ref().unwrap();
+    assert_eq!(
+        variant_paths,
+        &vec!["catalog/_variants/open--shared".to_string()]
+    );
+    let manifest = load_manifest(repo.path()).unwrap();
+    assert_eq!(manifest.entries.len(), 1);
+    assert_eq!(manifest.entries[0].name, "shared");
+    assert_eq!(manifest.entries[0].path, "catalog/_restricted/shared.json");
+    assert_eq!(manifest.entries[0].visibility, "restricted");
+}
+
+#[test]
+fn restricted_variant_is_pointer_only() {
+    let repo = TempDir::new().unwrap();
+    let open_src = TempDir::new().unwrap();
+    let secret_src = TempDir::new().unwrap();
+    write_body_skill(
+        open_src.path(),
+        "shared",
+        "shared",
+        "Shared from open",
+        "Open body text",
+    );
+    write_body_skill(
+        secret_src.path(),
+        "shared",
+        "shared",
+        "Shared from secret",
+        "SECRET VARIANT BODY",
+    );
+
+    let cfg = cfg_with(vec![
+        dir_source("open", open_src.path()),
+        restricted_source("secret-team", secret_src.path()),
+    ]);
+    let opts = SyncOptions::new(repo.path().to_path_buf());
+    let plan = plan_sync(&cfg, &opts).unwrap();
+    assert_eq!(plan.conflicts.len(), 1);
+    assert_eq!(plan.conflicts[0].recommended.as_deref(), Some("open"));
+    apply_sync(&cfg, &plan, &opts).unwrap();
+
+    assert!(repo.path().join("catalog/shared/SKILL.md").is_file());
+    let variant_dir = repo.path().join("catalog/_variants/secret-team--shared");
+    assert!(
+        !variant_dir.exists(),
+        "restricted variant must not be copied"
+    );
+    let variant_ptr = repo
+        .path()
+        .join("catalog/_variants/secret-team--shared.json");
+    assert!(variant_ptr.is_file());
+    assert!(!fs::read_to_string(&variant_ptr)
+        .unwrap()
+        .contains("SECRET VARIANT BODY"));
+    let ptr = read_json(&variant_ptr);
+    assert_eq!(ptr["visibility"], "restricted");
+    assert_eq!(ptr["name"], "shared");
+    assert_eq!(ptr["source"], "secret-team");
+
+    let conflicts = load_conflicts(repo.path()).unwrap();
+    let variant_paths = conflicts.conflicts[0].variant_paths.as_ref().unwrap();
+    assert_eq!(
+        variant_paths,
+        &vec!["catalog/_variants/secret-team--shared.json".to_string()]
+    );
 }
 
 #[test]

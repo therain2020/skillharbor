@@ -90,6 +90,6 @@ The server reads `<repo>/catalog/_index/search-index.json` and `manifest.json`. 
 
 ## 7. Known constraints
 
-- `skillharbor-catalog` currently writes restricted skills' content into `catalog/` too (they are hidden from index/site/MCP unless permitted, but a reader of the central repo can see them). Pointer-only storage is tracked in `docs/EXIT-CRITERIA.md`.
-- Conflict losers are stored under `catalog/_variants/`; they are not indexed in the static site.
+- Restricted skills are stored pointer-only (`catalog/_restricted/<name>.json`, metadata only — no content in the central repo since 0.0.15). Content is fetched on demand with the user's token.
+- Conflict losers are stored under `catalog/_variants/` (pointer-only for restricted sources); they are not indexed in the static site.
 - GitHub API budget: one commit check per source per sync (skips unchanged), one tarball per changed source. Well within `GITHUB_TOKEN` limits for tens of sources.

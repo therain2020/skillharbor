@@ -13,9 +13,11 @@ use skillharbor_format::{
 use walkdir::WalkDir;
 
 use crate::catalog::{
-    catalog_dir, load_deprecated, load_manifest, read_json_opt, save_conflicts, save_deprecated,
+    catalog_dir, load_deprecated, load_manifest, read_json_opt, restricted_dir,
+    restricted_pointer_path, restricted_pointer_rel, save_conflicts, save_deprecated,
     save_manifest, write_json, CatalogEntry, Conflict, ConflictEntry, DeprecatedEntry, Manifest,
-    INDEX_DIR, MANIFEST_SCHEMA, OVERRIDES_FILE, SOURCES_STATE_FILE, SYNC_PLAN_FILE, VARIANTS_DIR,
+    RestrictedPointer, CATALOG_DIR, INDEX_DIR, MANIFEST_SCHEMA, OVERRIDES_FILE, RESTRICTED_DIR,
+    SOURCES_STATE_FILE, SYNC_PLAN_FILE, VARIANTS_DIR,
 };
 use crate::sources::{SourceConfig, SourceEntry};
 use crate::CatalogError;
@@ -123,6 +125,8 @@ struct ExistingSkill {
     version: Option<String>,
     team: Option<String>,
     source_commit: Option<String>,
+    visibility: String,
+    path: String,
     dir: PathBuf,
 }
 
@@ -261,9 +265,16 @@ pub fn plan_sync(cfg: &SourceConfig, opts: &SyncOptions) -> Result<SyncPlan, Cat
         let mut added_candidates: Vec<&DiscoveredSkill> = Vec::new();
         let mut removed_candidates: Vec<&ExistingSkill> = Vec::new();
 
+        let src_restricted = is_restricted_visibility(&src.visibility);
+        let src_visibility = canonical_visibility(&src.visibility);
+
         for (name, skill) in &prepared.skills {
             match old.get(name) {
-                Some(ex) if ex.content_hash == skill.content_hash => {
+                Some(ex)
+                    if ex.content_hash == skill.content_hash
+                        && ex.path == expected_manifest_path(name, src_restricted)
+                        && canonical_visibility(&ex.visibility) == src_visibility =>
+                {
                     changes.push(SkillChange {
                         name: name.clone(),
                         source: src.name.clone(),
@@ -548,6 +559,7 @@ pub fn apply_sync(
             continue;
         }
         remove_dir_if_exists(&catalog_dir(repo_root).join(&change.name))?;
+        remove_file_if_exists(&restricted_pointer_path(repo_root, &change.name))?;
         upsert_deprecated(
             &mut deprecated,
             DeprecatedEntry {
@@ -580,6 +592,7 @@ pub fn apply_sync(
         if change.kind == "renamed" {
             if let Some(old_name) = &change.renamed_from {
                 remove_dir_if_exists(&catalog_dir(repo_root).join(old_name))?;
+                remove_file_if_exists(&restricted_pointer_path(repo_root, old_name))?;
             }
         }
         let skill = prep.skills.get(&change.name).ok_or_else(|| {
@@ -589,8 +602,16 @@ pub fn apply_sync(
             ))
         })?;
         let commit = change.new_commit.as_deref().or(prep.commit.as_deref());
-        let meta = build_meta(src, skill, commit, skill.name.clone(), now);
-        install_skill(&catalog_dir(repo_root).join(&change.name), skill, &meta)?;
+        if is_restricted_visibility(&src.visibility) {
+            // Restricted skills are pointer-only: never copy content into the central repo.
+            remove_dir_if_exists(&catalog_dir(repo_root).join(&change.name))?;
+            let pointer = build_pointer(src, skill, commit);
+            write_json(&restricted_pointer_path(repo_root, &change.name), &pointer)?;
+        } else {
+            let meta = build_meta(src, skill, commit, skill.name.clone(), now);
+            install_skill(&catalog_dir(repo_root).join(&change.name), skill, &meta)?;
+            remove_file_if_exists(&restricted_pointer_path(repo_root, &change.name))?;
+        }
         un_deprecate(&mut deprecated, &change.name);
         match change.kind.as_str() {
             "added" => stats.added += 1,
@@ -630,26 +651,55 @@ pub fn apply_sync(
                 continue;
             };
             let prep = prepared.get(&entry.source);
+            let restricted = is_restricted_visibility(&src.visibility);
             if entry.source == winner {
                 if let Some(prep) = prep {
                     if let Some(skill) = prep.skills.get(&conflict.name) {
                         let commit = entry.source_commit.as_deref().or(prep.commit.as_deref());
-                        let meta = build_meta(src, skill, commit, skill.name.clone(), now);
-                        install_skill(&catalog_dir(repo_root).join(&conflict.name), skill, &meta)?;
+                        if restricted {
+                            remove_dir_if_exists(&catalog_dir(repo_root).join(&conflict.name))?;
+                            let pointer = build_pointer(src, skill, commit);
+                            write_json(
+                                &restricted_pointer_path(repo_root, &conflict.name),
+                                &pointer,
+                            )?;
+                        } else {
+                            let meta = build_meta(src, skill, commit, skill.name.clone(), now);
+                            install_skill(
+                                &catalog_dir(repo_root).join(&conflict.name),
+                                skill,
+                                &meta,
+                            )?;
+                            remove_file_if_exists(&restricted_pointer_path(
+                                repo_root,
+                                &conflict.name,
+                            ))?;
+                        }
                         un_deprecate(&mut deprecated, &conflict.name);
                     }
                 }
             } else {
-                let rel = format!("{VARIANTS_DIR}/{}--{}", entry.source, conflict.name);
-                let dest = repo_root.join(&rel);
+                let rel_dir = format!("{VARIANTS_DIR}/{}--{}", entry.source, conflict.name);
+                let rel_ptr = format!("{rel_dir}.json");
+                let dest = repo_root.join(&rel_dir);
+                let dest_ptr = repo_root.join(&rel_ptr);
                 match prep.and_then(|p| p.skills.get(&conflict.name).map(|s| (p, s))) {
                     Some((prep, skill)) => {
                         let commit = entry.source_commit.as_deref().or(prep.commit.as_deref());
-                        let meta = build_meta(src, skill, commit, skill.name.clone(), now);
-                        install_skill(&dest, skill, &meta)?;
-                        variant_paths.push(rel);
+                        if restricted {
+                            remove_dir_if_exists(&dest)?;
+                            let pointer = build_pointer(src, skill, commit);
+                            write_json(&dest_ptr, &pointer)?;
+                            variant_paths.push(rel_ptr);
+                        } else {
+                            remove_file_if_exists(&dest_ptr)?;
+                            let meta = build_meta(src, skill, commit, skill.name.clone(), now);
+                            install_skill(&dest, skill, &meta)?;
+                            variant_paths.push(rel_dir);
+                        }
                     }
-                    None if dest.is_dir() => variant_paths.push(rel),
+                    None if restricted && dest_ptr.is_file() => variant_paths.push(rel_ptr),
+                    None if dest.is_dir() => variant_paths.push(rel_dir),
                     None => {}
                 }
             }
@@ -822,6 +872,8 @@ fn existing_by_source(
                 version: e.version.clone(),
                 team: e.team.clone(),
                 source_commit: e.source_commit.clone(),
+                visibility: e.visibility.clone(),
+                path: e.path.clone(),
                 dir: repo_root.join(&e.path),
             },
         );
@@ -859,11 +911,17 @@ fn existing_by_source(
             map.entry(source_name).or_default().insert(
                 dir_name.clone(),
                 ExistingSkill {
-                    name: dir_name,
+                    name: dir_name.clone(),
                     content_hash: meta.content_hash.unwrap_or_default(),
                     version: meta.version,
                     team: meta.team,
                     source_commit: meta.source_commit,
+                    visibility: meta
+                        .visibility
+                        .clone()
+                        .filter(|v| !v.trim().is_empty())
+                        .unwrap_or_else(crate::catalog::default_visibility),
+                    path: format!("{CATALOG_DIR}/{dir_name}"),
                     dir,
                 },
             );
@@ -1398,6 +1456,63 @@ fn remove_dir_if_exists(dir: &Path) -> Result<(), CatalogError> {
     }
 }
 
+fn remove_file_if_exists(file: &Path) -> Result<(), CatalogError> {
+    match std::fs::remove_file(file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn is_restricted_visibility(visibility: &str) -> bool {
+    visibility.trim().eq_ignore_ascii_case("restricted")
+}
+
+fn canonical_visibility(visibility: &str) -> String {
+    let trimmed = visibility.trim();
+    if trimmed.is_empty() {
+        crate::catalog::default_visibility()
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
+fn expected_manifest_path(name: &str, restricted: bool) -> String {
+    if restricted {
+        restricted_pointer_rel(name)
+    } else {
+        format!("{CATALOG_DIR}/{name}")
+    }
+}
+
+fn build_pointer(
+    src: &SourceEntry,
+    skill: &DiscoveredSkill,
+    commit: Option<&str>,
+) -> RestrictedPointer {
+    let (source_repo, source_commit) = if src.kind == "github" {
+        (Some(src.location.clone()), commit.map(str::to_string))
+    } else {
+        (None, None)
+    };
+    RestrictedPointer {
+        schema: 1,
+        name: skill.name.clone(),
+        description: skill.description.clone(),
+        version: skill.version.clone(),
+        triggers: skill.triggers.clone(),
+        scenarios: skill.scenarios.clone(),
+        source: src.name.clone(),
+        source_repo,
+        source_path: Some(skill.rel_path.clone()),
+        source_commit,
+        content_hash: skill.content_hash.clone(),
+        team: src.team.clone(),
+        visibility: "restricted".to_string(),
+        pointer: true,
+    }
+}
+
 fn copy_dir_skip_git(src: &Path, dst: &Path) -> Result<(), CatalogError> {
     std::fs::create_dir_all(dst)?;
     for entry in WalkDir::new(src)
@@ -1526,6 +1641,60 @@ fn rebuild_manifest(
                 visibility,
                 path: format!("catalog/{dir_name}"),
                 synced_at,
+                deprecated: false,
+            });
+        }
+    }
+    let restricted_root = restricted_dir(repo_root);
+    if restricted_root.is_dir() {
+        let mut files: Vec<PathBuf> = Vec::new();
+        for entry in std::fs::read_dir(&restricted_root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if !file_name.ends_with(".json") {
+                continue;
+            }
+            files.push(entry.path());
+        }
+        files.sort();
+        for file in files {
+            let Ok(Some(pointer)) = read_json_opt::<RestrictedPointer>(&file) else {
+                continue;
+            };
+            if !pointer.pointer {
+                continue;
+            }
+            let file_name = file
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let visibility = {
+                let v = pointer.visibility.trim();
+                if v.is_empty() {
+                    "restricted".to_string()
+                } else {
+                    v.to_ascii_lowercase()
+                }
+            };
+            entries.push(CatalogEntry {
+                name: pointer.name.clone(),
+                description: pointer.description.clone(),
+                version: pointer.version.clone(),
+                license: None,
+                triggers: pointer.triggers.clone(),
+                scenarios: pointer.scenarios.clone(),
+                source: pointer.source.clone(),
+                source_repo: pointer.source_repo.clone(),
+                source_path: pointer.source_path.clone(),
+                source_commit: pointer.source_commit.clone(),
+                content_hash: pointer.content_hash.clone(),
+                team: pointer.team.clone(),
+                visibility,
+                path: format!("{RESTRICTED_DIR}/{file_name}"),
+                synced_at: now,
                 deprecated: false,
             });
         }

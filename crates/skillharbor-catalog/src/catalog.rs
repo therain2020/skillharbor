@@ -7,6 +7,7 @@ use crate::CatalogError;
 pub const CATALOG_DIR: &str = "catalog";
 pub const INDEX_DIR: &str = "catalog/_index";
 pub const VARIANTS_DIR: &str = "catalog/_variants";
+pub const RESTRICTED_DIR: &str = "catalog/_restricted";
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const CONFLICTS_FILE: &str = "conflicts.json";
 pub const DEPRECATED_FILE: &str = "deprecated.json";
@@ -101,6 +102,32 @@ pub struct ConflictsFile {
     pub conflicts: Vec<Conflict>,
 }
 
+/// Metadata-only pointer for a restricted-visibility skill. Contains NO skill body.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RestrictedPointer {
+    pub schema: u32,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub triggers: Vec<String>,
+    #[serde(default)]
+    pub scenarios: Vec<String>,
+    pub source: String,
+    #[serde(default)]
+    pub source_repo: Option<String>,
+    #[serde(default)]
+    pub source_path: Option<String>,
+    #[serde(default)]
+    pub source_commit: Option<String>,
+    pub content_hash: String,
+    #[serde(default)]
+    pub team: Option<String>,
+    pub visibility: String,
+    pub pointer: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeprecatedEntry {
     pub name: String,
@@ -124,6 +151,18 @@ pub fn catalog_dir(repo_root: &Path) -> PathBuf {
 
 pub fn index_dir(repo_root: &Path) -> PathBuf {
     repo_root.join(INDEX_DIR)
+}
+
+pub fn restricted_dir(repo_root: &Path) -> PathBuf {
+    repo_root.join(RESTRICTED_DIR)
+}
+
+pub fn restricted_pointer_path(repo_root: &Path, name: &str) -> PathBuf {
+    restricted_dir(repo_root).join(format!("{name}.json"))
+}
+
+pub fn restricted_pointer_rel(name: &str) -> String {
+    format!("{RESTRICTED_DIR}/{name}.json")
 }
 
 pub fn manifest_path(repo_root: &Path) -> PathBuf {
