@@ -2,6 +2,11 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.9 — 2026-12-20
+
+- CLI install is now gated: fetch -> audit -> policy -> (approval) -> install; malicious skills are denied, community-tier skills require `skilld approve <name> <hash>`.
+- CLI: `skilld approve <name> <content_hash> [--approver]`; install lockfile records the audit decision.
+
 ## 0.0.8 — 2026-12-20
 
 - New `skilld-mcp` crate: rmcp 3.16 stdio MCP server with exactly 5 tools (`skill_search`, `skill_audit`, `skill_install`, `skill_load`, `skill_list`) plus a `skill-ops` meta-skill.

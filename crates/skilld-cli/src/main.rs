@@ -11,9 +11,13 @@ use skilld_core::paths::{self, Agent};
 use skilld_index::embed::{build_vectors, ApiEmbedder, CachedEmbedder, Embedder};
 use skilld_index::{build_index, full_search, index_status, route, RouteOptions, SearchOptions};
 use skilld_install::{
-    install_skill, list_installed, uninstall_skill, InstallOptions, InstallSource,
+    fetch_skill, install_prepared, list_installed, uninstall_skill, InstallOptions, InstallSource,
 };
 use skilld_mcp::{serve_stdio, ServerConfig};
+use skilld_store::policy::{
+    evaluate, is_approved, load_policy, record_approval, trust_tier_for, PolicyDecision,
+    PolicyInput,
+};
 
 #[derive(Parser)]
 #[command(
@@ -78,9 +82,15 @@ enum Cmd {
         /// Override project root (project scope) or home dir (global scope)
         #[arg(long)]
         root: Option<PathBuf>,
-        /// Record an audit decision in the lockfile, e.g. `allow`
         #[arg(long)]
-        audit: Option<String>,
+        json: bool,
+    },
+    /// Approve a skill content hash so policy allows installing it
+    Approve {
+        name: String,
+        content_hash: String,
+        #[arg(long, default_value = "human")]
+        approver: String,
         #[arg(long)]
         json: bool,
     },
@@ -194,9 +204,14 @@ fn main() -> ExitCode {
             scope,
             agent,
             root,
-            audit,
             json,
-        } => cmd_install(&source, scope.into(), agent.into(), root, audit, json),
+        } => cmd_install(&source, scope.into(), agent.into(), root, json),
+        Cmd::Approve {
+            name,
+            content_hash,
+            approver,
+            json,
+        } => cmd_approve(&name, &content_hash, &approver, json),
         Cmd::Uninstall {
             name,
             scope,
@@ -302,18 +317,65 @@ fn cmd_install(
     scope: Scope,
     agent: Agent,
     root: Option<PathBuf>,
-    audit: Option<String>,
     json: bool,
 ) -> Result<(), String> {
     let root = resolve_root(root, scope)?;
     let src = InstallSource::parse(source).map_err(|e| e.to_string())?;
-    let opts = InstallOptions {
-        root,
-        scope,
-        agent,
-        audit,
+    let work = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let fetched = fetch_skill(&src, work.path()).map_err(|e| e.to_string())?;
+    let verdict = audit_dir(&fetched.dir).map_err(|e| e.to_string())?;
+    let audit_decision = match verdict.decision {
+        Decision::Allow => "allow",
+        Decision::Warn => "warn",
+        Decision::Deny => "deny",
     };
-    let res = install_skill(&src, &opts).map_err(|e| e.to_string())?;
+    let policy = load_policy(&paths::config_path()).map_err(|e| e.to_string())?;
+    let tier = trust_tier_for(&policy, None, None);
+    let input = PolicyInput {
+        skill: fetched.manifest.name.clone(),
+        trust_tier: tier.clone(),
+        publisher: None,
+        audit_decision: Some(audit_decision.to_string()),
+        finding_severities: verdict
+            .findings
+            .iter()
+            .map(|f| f.severity.as_str().to_string())
+            .collect(),
+        rule_ids: verdict.findings.iter().map(|f| f.rule_id.clone()).collect(),
+        signed: false,
+    };
+    let decision = evaluate(&policy, &input);
+    let approvals_path = paths::skilld_home().join("approvals.json");
+    let policy_reason = match &decision {
+        PolicyDecision::Deny { reason } => return Err(format!("denied: {reason}")),
+        PolicyDecision::RequireApproval { reason } => {
+            let approved = is_approved(
+                &approvals_path,
+                &fetched.manifest.name,
+                &fetched.content_hash,
+            )
+            .map_err(|e| e.to_string())?;
+            if approved {
+                "approved by human".to_string()
+            } else {
+                return Err(format!(
+                    "approval required: {reason}\nrun: skilld approve {} {}",
+                    fetched.manifest.name, fetched.content_hash
+                ));
+            }
+        }
+        PolicyDecision::Allow { reason } => reason.clone(),
+    };
+    let res = install_prepared(
+        &fetched,
+        &InstallOptions {
+            root,
+            scope,
+            agent,
+            audit: Some(audit_decision.to_string()),
+        },
+    )
+    .map_err(|e| e.to_string())?;
     if json {
         let out = serde_json::json!({
             "name": res.name,
@@ -321,6 +383,8 @@ fn cmd_install(
             "content_hash": res.content_hash,
             "source_commit": res.source_commit,
             "replaced": res.replaced,
+            "audit": audit_decision,
+            "policy": policy_reason,
         });
         println!(
             "{}",
@@ -333,7 +397,28 @@ fn cmd_install(
             .map(|p| p.to_string_lossy().to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        println!("installed {} -> {} ({})", res.name, paths, res.content_hash);
+        println!(
+            "installed {} -> {} ({}) [audit: {}, policy: {}]",
+            res.name, paths, res.content_hash, audit_decision, policy_reason
+        );
+    }
+    Ok(())
+}
+
+fn cmd_approve(name: &str, content_hash: &str, approver: &str, json: bool) -> Result<(), String> {
+    let path = paths::skilld_home().join("approvals.json");
+    let approval =
+        record_approval(&path, name, content_hash, approver).map_err(|e| e.to_string())?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&approval).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "approved {} ({}) by {}",
+            approval.skill, approval.content_hash, approval.approver
+        );
     }
     Ok(())
 }
