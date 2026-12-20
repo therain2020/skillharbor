@@ -2,6 +2,11 @@
 
 All notable changes to `skillharbor` are documented here. Versions increment by 0.0.1 from 0.0.1.
 
+## 0.0.5 — 2026-12-20
+
+- GitHub source aggregation verified live: `harbor sync --apply` on `anthropics/skills` (subpath `skills/docx`) fetched the tarball, classified `added`, normalized into `catalog/docx`, updated manifest; unchanged sources are skipped via recorded commit state.
+- `harbor sync --pr-body <file>` renders a markdown PR body (Kind/Source/Skill/Commit/Hash/Diff table + conflicts/skipped).
+
 ## 0.0.4 — 2026-12-20
 
 - New `skillharbor-catalog` crate: `sources.yaml` (dir/github sources, subpath, visibility, on_change), incremental sync (commit/content-hash based), added/changed/renamed/removed classification with file-level diff summaries, conflicts/variants, deprecated registry, manifest (`catalog/_index/manifest.json`), PR body renderer and central-repo `init` scaffold.

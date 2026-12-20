@@ -11,7 +11,7 @@ use skillharbor_catalog::sources::{
     add_source as catalog_add_source, load_sources as catalog_load_sources,
     remove_source as catalog_remove_source, SourceEntry as CatalogSourceEntry,
 };
-use skillharbor_catalog::sync::{apply_sync, plan_sync, SyncOptions};
+use skillharbor_catalog::sync::{apply_sync, plan_sync, render_pr_body, SyncOptions};
 use skillharbor_core::hash::hash_directory;
 use skillharbor_core::lock::Scope;
 use skillharbor_core::manifest::{SkillManifest, SKILL_FILE_NAME};
@@ -229,6 +229,8 @@ enum Cmd {
         source: Option<String>,
         #[arg(long)]
         offline: bool,
+        #[arg(long)]
+        pr_body: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -512,8 +514,9 @@ pub fn run() -> ExitCode {
             apply,
             source,
             offline,
+            pr_body,
             json,
-        } => cmd_sync(repo, apply, source, offline, json),
+        } => cmd_sync(repo, apply, source, offline, pr_body, json),
         Cmd::Publish {
             path,
             registry,
@@ -1785,6 +1788,7 @@ fn cmd_sync(
     apply: bool,
     source: Option<String>,
     offline: bool,
+    pr_body: Option<PathBuf>,
     json: bool,
 ) -> Result<(), String> {
     let repo = resolve_repo(repo)?;
@@ -1794,6 +1798,9 @@ fn cmd_sync(
     opts.offline = offline;
     opts.github_token = std::env::var("GITHUB_TOKEN").ok().filter(|s| !s.is_empty());
     let plan = plan_sync(&cfg, &opts).map_err(|e| e.to_string())?;
+    if let Some(p) = pr_body.as_ref() {
+        std::fs::write(p, render_pr_body(&plan)).map_err(|e| e.to_string())?;
+    }
     let stats = if apply {
         Some(apply_sync(&cfg, &plan, &opts).map_err(|e| e.to_string())?)
     } else {
