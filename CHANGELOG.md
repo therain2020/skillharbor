@@ -2,6 +2,11 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.12 — 2026-12-20
+
+- Multi-source adapters: `skills-sh:owner/repo#<skill>`, `private:<name>`, `src:<source>/<skill>` and named sources config (`sources.json`).
+- CLI: `skilld source list|add|remove`; install now fetches through `fetch_with_sources` and assigns the `private` trust tier to registry sources.
+
 ## 0.0.11 — 2026-12-20
 
 - Policy engine wired into CLI: `skilld policy show [--json]`, `policy allow <name>`, `policy deny <name>`, `policy unallow/undeny`; mutations are recorded in the ledger.

@@ -10,9 +10,11 @@ use skilld_core::manifest::{SkillManifest, SKILL_FILE_NAME};
 use skilld_core::paths::{self, Agent};
 use skilld_index::embed::{build_vectors, ApiEmbedder, CachedEmbedder, Embedder};
 use skilld_index::{build_index, full_search, index_status, route, RouteOptions, SearchOptions};
-use skilld_install::{
-    fetch_skill, install_prepared, list_installed, uninstall_skill, InstallOptions, InstallSource,
+use skilld_install::sources::{
+    add_source, default_registry_root, fetch_with_sources, load_sources, remove_source,
+    source_ref_is_private,
 };
+use skilld_install::{install_prepared, list_installed, uninstall_skill, InstallOptions};
 use skilld_mcp::{serve_stdio, ServerConfig};
 use skilld_store::ledger::{summarize, why, Event, Ledger};
 use skilld_store::policy::{
@@ -201,6 +203,28 @@ enum Cmd {
         #[command(subcommand)]
         action: PolicyAction,
     },
+    /// Manage named skill sources
+    Source {
+        #[command(subcommand)]
+        action: SourceAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum SourceAction {
+    /// List configured sources
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add or replace a named source (kind: local|github|skills-sh|private)
+    Add {
+        name: String,
+        kind: String,
+        location: String,
+    },
+    /// Remove a named source
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -302,6 +326,7 @@ fn main() -> ExitCode {
         Cmd::Replay { json } => cmd_replay(json),
         Cmd::Trace { id, json } => cmd_trace(&id, json),
         Cmd::Policy { action } => cmd_policy(action),
+        Cmd::Source { action } => cmd_source(action),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -378,9 +403,12 @@ fn cmd_install(
     json: bool,
 ) -> Result<(), String> {
     let root = resolve_root(root, scope)?;
-    let src = InstallSource::parse(source).map_err(|e| e.to_string())?;
+    let sources_path = paths::skilld_home().join("sources.json");
+    let sources = load_sources(&sources_path).map_err(|e| e.to_string())?;
+    let registry_root = default_registry_root();
     let work = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let fetched = fetch_skill(&src, work.path()).map_err(|e| e.to_string())?;
+    let fetched = fetch_with_sources(source, work.path(), &sources, &registry_root)
+        .map_err(|e| e.to_string())?;
     let verdict = audit_dir(&fetched.dir).map_err(|e| e.to_string())?;
     let audit_decision = match verdict.decision {
         Decision::Allow => "allow",
@@ -388,7 +416,12 @@ fn cmd_install(
         Decision::Deny => "deny",
     };
     let policy = load_policy(&paths::config_path()).map_err(|e| e.to_string())?;
-    let tier = trust_tier_for(&policy, None, None);
+    let explicit_tier = if source_ref_is_private(&fetched.source) {
+        Some("private")
+    } else {
+        None
+    };
+    let tier = trust_tier_for(&policy, None, explicit_tier);
     let input = PolicyInput {
         skill: fetched.manifest.name.clone(),
         trust_tier: tier.clone(),
@@ -896,6 +929,61 @@ fn cmd_trace(id: &str, json: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("event not found: {id}"))?;
     print_events(std::slice::from_ref(&event), json)
+}
+
+fn cmd_source(action: SourceAction) -> Result<(), String> {
+    let path = paths::skilld_home().join("sources.json");
+    match action {
+        SourceAction::List { json } => {
+            let cfg = load_sources(&path).map_err(|e| e.to_string())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?
+                );
+            } else if cfg.sources.is_empty() {
+                println!("no sources configured");
+            } else {
+                for e in &cfg.sources {
+                    println!("{}\t{}\t{}", e.name, e.kind, e.location);
+                }
+            }
+            Ok(())
+        }
+        SourceAction::Add {
+            name,
+            kind,
+            location,
+        } => {
+            let entry = add_source(&path, &name, &kind, &location).map_err(|e| e.to_string())?;
+            open_ledger()
+                .append(
+                    "source",
+                    "cli",
+                    Some(&entry.name),
+                    serde_json::json!({"action": "add", "kind": entry.kind, "location": entry.location}),
+                )
+                .ok();
+            println!(
+                "source {} ({}) -> {}",
+                entry.name, entry.kind, entry.location
+            );
+            Ok(())
+        }
+        SourceAction::Remove { name } => {
+            let entry = remove_source(&path, &name).map_err(|e| e.to_string())?;
+            open_ledger()
+                .append(
+                    "source",
+                    "cli",
+                    Some(&entry.name),
+                    serde_json::json!({"action": "remove"}),
+                )
+                .ok();
+            println!("removed source {}", entry.name);
+            Ok(())
+        }
+    }
 }
 
 fn cmd_policy(action: PolicyAction) -> Result<(), String> {
