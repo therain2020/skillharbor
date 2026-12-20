@@ -2,6 +2,10 @@
 
 All notable changes to `skillharbor` are documented here. Versions increment by 0.0.1 from 0.0.1.
 
+## 0.0.11 — 2026-12-20
+
+- Visibility inheritance: three tiers (`public`/`org`/`restricted`) carried from `sources.yaml` into manifest entries; static index and Pages portal exclude `restricted`; MCP `skill_search`/`skill_load` include restricted entries only when a user GitHub token can read the source repo (`GITHUB_TOKEN` + `repo_readable`), fetching SKILL.md via raw.githubusercontent; restricted installs are refused in favour of source installs.
+
 ## 0.0.10 — 2026-12-20
 
 - MCP server reworked to the harbor 5-tool surface: `skill_search` (static-bm25 over the catalog index, metadata only, 300-token budget), `skill_load` (SKILL.md on demand), `skill_install` (catalog → `.claude/skills` + `.agents/skills`, no approval), `skill_list`, `skill_report_gap`.
