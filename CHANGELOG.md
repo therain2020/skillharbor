@@ -2,6 +2,11 @@
 
 All notable changes to `skilld` are documented here. Versions increment by 0.0.1.
 
+## 0.0.7 — 2026-12-20
+
+- Routing (`skilld-index::route`): BM25+dense RRF -> rerank -> diversity dedupe (MMR/Jaccard) -> 1-hop dependency expansion -> hard token budget.
+- CLI: `skilld route <query> [--k 3] [--budget 300] [--no-dense] [--no-rerank] [--json]`.
+
 ## 0.0.6 — 2026-12-20
 
 - Reranking: API reranker (`SKILLD_RERANK_API_URL`, 3s timeout, automatic heuristic fallback) + deterministic offline `HeuristicReranker`; top-50 -> top-k.

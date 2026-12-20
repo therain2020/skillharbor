@@ -9,7 +9,7 @@ use skilld_core::lock::Scope;
 use skilld_core::manifest::{SkillManifest, SKILL_FILE_NAME};
 use skilld_core::paths::{self, Agent};
 use skilld_index::embed::{build_vectors, ApiEmbedder, CachedEmbedder, Embedder};
-use skilld_index::{build_index, full_search, index_status, SearchOptions};
+use skilld_index::{build_index, full_search, index_status, route, RouteOptions, SearchOptions};
 use skilld_install::{
     install_skill, list_installed, uninstall_skill, InstallOptions, InstallSource,
 };
@@ -133,6 +133,22 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Route a task description to the best skills within a hard token budget
+    Route {
+        query: String,
+        #[arg(short, long, default_value_t = 3)]
+        k: usize,
+        #[arg(long, default_value_t = 300)]
+        budget: usize,
+        #[arg(long)]
+        index_dir: Option<PathBuf>,
+        #[arg(long)]
+        no_dense: bool,
+        #[arg(long)]
+        no_rerank: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -189,6 +205,15 @@ fn main() -> ExitCode {
             no_rerank,
             json,
         } => cmd_search(&query, k, index_dir, no_dense, no_rerank, json),
+        Cmd::Route {
+            query,
+            k,
+            budget,
+            index_dir,
+            no_dense,
+            no_rerank,
+            json,
+        } => cmd_route(&query, k, budget, index_dir, no_dense, no_rerank, json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -481,6 +506,44 @@ fn cmd_search(
     } else {
         for h in &hits {
             println!("{:.4}\t{}\t{}\t{}", h.score, h.name, h.description, h.path);
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_route(
+    query: &str,
+    k: usize,
+    budget: usize,
+    index_dir: Option<PathBuf>,
+    no_dense: bool,
+    no_rerank: bool,
+    json: bool,
+) -> Result<(), String> {
+    let idx = index_dir.unwrap_or_else(paths::index_dir);
+    let opts = RouteOptions {
+        k,
+        token_budget: budget,
+        use_dense: !no_dense,
+        use_rerank: !no_rerank,
+    };
+    let res = route(&idx, query, &opts).map_err(|e| e.to_string())?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "strategy: {} | tokens: {}/{}",
+            res.strategy, res.estimated_tokens, budget
+        );
+        for s in &res.skills {
+            println!(
+                "{:.4}\t{}\t[{}] {} tokens\t{}\t{}",
+                s.score, s.name, s.estimated_tokens, s.reason, s.description
+            );
         }
     }
     Ok(())
