@@ -16,6 +16,7 @@ pub const BM25_K1: f64 = 1.2;
 pub const BM25_B: f64 = 0.75;
 pub const SEARCH_INDEX_FILE: &str = "search-index.json";
 pub const STATS_FILE: &str = "stats.json";
+const SCORE_TIE_EPSILON: f64 = 1e-9;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StaticDoc {
@@ -165,6 +166,27 @@ pub fn build_static_index(repo_root: &Path) -> Result<StaticIndex, SiteError> {
     Ok(build_index_from_entries(&entries, now_unix()))
 }
 
+fn is_variant_doc(doc: &StaticDoc) -> bool {
+    doc.name.contains("--")
+}
+
+fn tier_rank(doc: &StaticDoc) -> u8 {
+    let resolved = doc
+        .tier
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| infer_tier(&doc.source, doc.team.as_deref(), None));
+    match resolved.as_str() {
+        "corp" | "company" | "enterprise" | "org" => 0,
+        "dept" | "department" | "bu" | "division" => 1,
+        "team" => 2,
+        "local" | "adopted" => 3,
+        _ => 4,
+    }
+}
+
 /// BM25 search over the static index; empty query or no hits -> empty vec.
 pub fn search_static(index: &StaticIndex, query: &str, k: usize) -> Vec<StaticHit> {
     if k == 0 || index.docs.is_empty() {
@@ -203,11 +225,28 @@ pub fn search_static(index: &StaticIndex, query: &str, k: usize) -> Vec<StaticHi
     }
 
     let mut ranked: Vec<(usize, f64)> = scores.into_iter().filter(|(_, s)| *s > 0.0).collect();
-    ranked.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(&b.0))
-    });
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut start = 0;
+    while start < ranked.len() {
+        let base_score = ranked[start].1;
+        let mut end = start + 1;
+        while end < ranked.len() && (base_score - ranked[end].1).abs() < SCORE_TIE_EPSILON {
+            end += 1;
+        }
+        if end - start > 1 {
+            ranked[start..end].sort_by(|a, b| {
+                let da = &index.docs[a.0];
+                let db = &index.docs[b.0];
+                tier_rank(da)
+                    .cmp(&tier_rank(db))
+                    .then_with(|| is_variant_doc(da).cmp(&is_variant_doc(db)))
+                    .then_with(|| da.name.cmp(&db.name))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+        }
+        start = end;
+    }
     ranked.truncate(k);
 
     ranked
@@ -261,4 +300,216 @@ pub fn write_static_artifacts(repo_root: &Path) -> Result<Vec<String>, SiteError
         index_path.to_string_lossy().to_string(),
         stats_path.to_string_lossy().to_string(),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skillharbor_catalog::catalog::{save_revoked, RevokedEntry, RevokedFile};
+    use skillharbor_catalog::{apply_sync, plan_sync, SourceConfig, SourceEntry, SyncOptions};
+
+    fn write_skill(root: &Path, name: &str, desc: &str, marker: &str) {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let content = format!(
+            "---\nname: {name}\ndescription: {desc}\nversion: 1.0.0\nlicense: MIT\ntriggers:\n  - {name}\n---\n# {name}\n\n{marker}\n"
+        );
+        std::fs::write(dir.join("SKILL.md"), content).unwrap();
+    }
+
+    fn make_source(name: &str, root: &Path, tier: &str, visibility: &str) -> SourceEntry {
+        SourceEntry {
+            name: name.to_string(),
+            kind: "dir".to_string(),
+            location: root.to_string_lossy().to_string(),
+            subpath: None,
+            branch: "main".to_string(),
+            visibility: visibility.to_string(),
+            team: Some(name.to_string()),
+            tier: Some(tier.to_string()),
+            on_change: "commit".to_string(),
+        }
+    }
+
+    #[test]
+    fn multitier_variants_indexed_and_restricted_or_revoked_excluded() {
+        let repo = tempfile::tempdir().unwrap();
+        let corp_src = tempfile::tempdir().unwrap();
+        let dept_src = tempfile::tempdir().unwrap();
+        let team_src = tempfile::tempdir().unwrap();
+        let secret_src = tempfile::tempdir().unwrap();
+
+        write_skill(
+            corp_src.path(),
+            "weekly-report",
+            "Generate weekly status report",
+            "CORP WEEKLY BODY",
+        );
+        write_skill(
+            dept_src.path(),
+            "weekly-report",
+            "Generate weekly status report for ops",
+            "DEPT WEEKLY BODY",
+        );
+        write_skill(
+            team_src.path(),
+            "weekly-report",
+            "Generate weekly status report for alpha",
+            "TEAM WEEKLY BODY",
+        );
+        write_skill(
+            secret_src.path(),
+            "weekly-report",
+            "Secret weekly status report",
+            "TOP SECRET VARIANT MARKER",
+        );
+
+        let cfg = SourceConfig {
+            sources: vec![
+                make_source("corp-base", corp_src.path(), "corp", "org"),
+                make_source("dept-ops", dept_src.path(), "dept", "org"),
+                make_source("team-alpha", team_src.path(), "team", "org"),
+                make_source("secret-sec", secret_src.path(), "dept", "restricted"),
+            ],
+        };
+        let opts = SyncOptions::new(repo.path().to_path_buf());
+        let plan = plan_sync(&cfg, &opts).unwrap();
+        apply_sync(&cfg, &plan, &opts).unwrap();
+
+        write_static_artifacts(repo.path()).unwrap();
+        let index_json =
+            std::fs::read_to_string(repo.path().join(INDEX_DIR).join(SEARCH_INDEX_FILE)).unwrap();
+        assert!(!index_json.contains("TOP SECRET VARIANT MARKER"));
+        assert!(!index_json.contains("weekly-report--secret-sec"));
+
+        let index: StaticIndex = serde_json::from_str(&index_json).unwrap();
+        let find_doc = |name: &str| index.docs.iter().find(|d| d.name == name).unwrap();
+        assert_eq!(
+            find_doc("weekly-report").badge.as_deref(),
+            Some("[Corp-Audited]")
+        );
+        assert_eq!(
+            find_doc("weekly-report--dept-ops").badge.as_deref(),
+            Some("[Dept-Audited]")
+        );
+        assert_eq!(
+            find_doc("weekly-report--team-alpha").badge.as_deref(),
+            Some("[Team-Local]")
+        );
+        assert_eq!(index.docs.len(), 3);
+
+        let stats: StaticStats = serde_json::from_str(
+            &std::fs::read_to_string(repo.path().join(INDEX_DIR).join(STATS_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stats.skills, 3);
+        assert_eq!(stats.restricted_excluded, 1);
+
+        let hits = search_static(&index, "weekly report", 10);
+        assert_eq!(hits.len(), 3);
+        assert!(hits.iter().any(|h| h.name == "weekly-report"));
+        assert!(hits.iter().any(|h| h.name == "weekly-report--dept-ops"));
+        assert!(hits.iter().any(|h| h.name == "weekly-report--team-alpha"));
+
+        save_revoked(
+            repo.path(),
+            &RevokedFile {
+                revoked: vec![RevokedEntry {
+                    name: "weekly-report--team-alpha".to_string(),
+                    reason: Some("team flaw".to_string()),
+                    revoked_at: 1,
+                    source: None,
+                }],
+            },
+        )
+        .unwrap();
+        let plan2 = plan_sync(&cfg, &opts).unwrap();
+        apply_sync(&cfg, &plan2, &opts).unwrap();
+
+        let after = build_static_index(repo.path()).unwrap();
+        assert_eq!(after.docs.len(), 2);
+        assert!(after.docs.iter().all(|d| d.name != "weekly-report--team-alpha"));
+    }
+
+    #[test]
+    fn search_static_tie_breaks_by_tier_then_primary_over_variant() {
+        let mk_entry = |name: &str, source: &str, tier: &str, path: &str| CatalogEntry {
+            name: name.to_string(),
+            description: "Shared weekly report helper".to_string(),
+            version: Some("1.0.0".to_string()),
+            license: Some("MIT".to_string()),
+            triggers: vec!["weekly".to_string()],
+            scenarios: vec!["docs".to_string()],
+            source: source.to_string(),
+            source_repo: None,
+            source_path: None,
+            source_commit: None,
+            content_hash: format!("sha256:{name}"),
+            team: None,
+            tier: Some(tier.to_string()),
+            visibility: "org".to_string(),
+            environment: EnvironmentSpec::default(),
+            path: path.to_string(),
+            synced_at: 1,
+            deprecated: false,
+            revoked: false,
+            revoked_reason: None,
+        };
+
+        let entries = vec![
+            mk_entry(
+                "alpha--local",
+                "local-src",
+                "local",
+                "catalog/_variants/local-src--alpha",
+            ),
+            mk_entry(
+                "alpha--team",
+                "team-src",
+                "team",
+                "catalog/_variants/team-src--alpha",
+            ),
+            mk_entry("alpha", "team-main", "team", "catalog/alpha"),
+            mk_entry(
+                "alpha--dept",
+                "dept-src",
+                "dept",
+                "catalog/_variants/dept-src--alpha",
+            ),
+            mk_entry(
+                "alpha--corp",
+                "corp-src",
+                "corp",
+                "catalog/_variants/corp-src--alpha",
+            ),
+            mk_entry("alpha", "corp-main", "corp", "catalog/alpha"),
+        ];
+        let refs: Vec<&CatalogEntry> = entries.iter().collect();
+        let index = build_index_from_entries(&refs, 1);
+
+        // Query a token that matches every doc identically; override doc_len to guarantee equal BM25 scores.
+        let mut uniform = index.clone();
+        for len in &mut uniform.doc_len {
+            *len = 10;
+        }
+        uniform.avg_dl = 10.0;
+
+        let hits = search_static(&uniform, "weekly", 10);
+        assert_eq!(hits.len(), 6);
+        let order: Vec<(&str, &str)> = hits
+            .iter()
+            .map(|h| (h.tier.as_deref().unwrap_or(""), h.name.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ("corp", "alpha"),
+                ("corp", "alpha--corp"),
+                ("dept", "alpha--dept"),
+                ("team", "alpha"),
+                ("team", "alpha--team"),
+                ("local", "alpha--local"),
+            ]
+        );
+    }
 }
