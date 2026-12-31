@@ -314,3 +314,205 @@ fn build_site_handles_missing_skill_md_and_catalog_manifest() {
     let docx_html = fs::read_to_string(out.path().join("skills/docx/index.html")).unwrap();
     assert!(docx_html.contains("docx"));
 }
+
+#[test]
+fn load_scenarios_bilingual_defaults_fallback_and_custom() {
+    let repo = make_repo();
+    let defaults = load_scenarios(repo.path());
+    assert_eq!(defaults.len(), 5);
+    let names_zh: Vec<&str> = defaults
+        .iter()
+        .map(|s| s.name_zh.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        names_zh,
+        [
+            "写周报与文档",
+            "做 PPT 与设计",
+            "查数据与表格",
+            "代码评审与排障",
+            "会议纪要与方案"
+        ]
+    );
+    assert!(defaults
+        .iter()
+        .all(|s| s.description_zh.as_deref().is_some_and(|d| !d.is_empty())));
+    assert!(defaults[0].keywords.contains(&"周报".to_string()));
+    assert!(defaults[0].keywords.contains(&"写周报".to_string()));
+    assert!(defaults[0].keywords.contains(&"文档".to_string()));
+    assert!(defaults[0].keywords.contains(&"weekly".to_string()));
+    assert!(defaults[0].keywords.contains(&"docx".to_string()));
+
+    let index = build_static_index(repo.path()).unwrap();
+    let mixed_hits = search_static(&index, &defaults[0].keywords.join(" "), 10);
+    let hit_names: Vec<&str> = mixed_hits.iter().map(|h| h.name.as_str()).collect();
+    assert!(hit_names.contains(&"weekly-report-writer"));
+    assert!(hit_names.contains(&"docx"));
+
+    let legacy_and_custom = "\
+scenarios:
+  - id: weekly-report
+    name: Docs & Reports
+    keywords: [weekly, report]
+  - id: slides
+    name: Slides & Design
+    keywords: [ppt, slides]
+  - id: data
+    name: Data & Spreadsheets
+    keywords: [data, sql]
+  - id: code-review
+    name: Code Review & Debug
+    keywords: [review, debug]
+  - id: meeting-notes
+    name: Planning & MCP
+    keywords: [plan, notes]
+  - id: custom-bi
+    name: Custom BI
+    name_zh: 自定义商业智能
+    description: Custom BI dashboards
+    description_zh: 定制化数据分析看板
+    keywords: [bi, 看板]
+";
+    write_file(&repo.path().join("scenarios.yaml"), legacy_and_custom);
+    let parsed = load_scenarios(repo.path());
+    assert_eq!(parsed.len(), 6);
+    assert_eq!(parsed[0].name_zh.as_deref(), Some("写周报与文档"));
+    assert_eq!(parsed[1].name_zh.as_deref(), Some("做 PPT 与设计"));
+    assert_eq!(parsed[2].name_zh.as_deref(), Some("查数据与表格"));
+    assert_eq!(parsed[3].name_zh.as_deref(), Some("代码评审与排障"));
+    assert_eq!(parsed[4].name_zh.as_deref(), Some("会议纪要与方案"));
+    assert_eq!(parsed[5].name_zh.as_deref(), Some("自定义商业智能"));
+    assert_eq!(
+        parsed[5].description_zh.as_deref(),
+        Some("定制化数据分析看板")
+    );
+}
+
+#[test]
+fn build_site_includes_bilingual_toggle_i18n_and_prompts() {
+    let repo = make_repo();
+    let out = tempfile::tempdir().unwrap();
+    build_site(repo.path(), out.path()).unwrap();
+
+    let index_html = fs::read_to_string(out.path().join("index.html")).unwrap();
+    let app_js = fs::read_to_string(out.path().join("app.js")).unwrap();
+    let style_css = fs::read_to_string(out.path().join("style.css")).unwrap();
+
+    assert!(index_html.contains("id=\"lang-toggle\""));
+    assert!(index_html.contains("中文"));
+    assert!(index_html.contains(">EN<"));
+    assert!(index_html.contains("data-i18n=\"brand_subtitle\""));
+    assert!(index_html.contains("data-i18n=\"hero_title\""));
+    assert!(index_html.contains("data-i18n-placeholder=\"search_placeholder\""));
+    assert!(index_html.contains("data-i18n=\"tier_hint\""));
+    assert!(index_html.contains("data-i18n=\"gap_prompt\""));
+    assert!(index_html.contains("data-i18n=\"footer_principles\""));
+    assert!(index_html.contains("data-name-en=\"Docs &amp; Reports\""));
+    assert!(index_html.contains("data-name-zh=\"写周报与文档\""));
+    assert!(index_html.contains("data-prompt-en=\"Search our GitHub for the skillharbor repository"));
+    assert!(index_html.contains("data-prompt-zh=\"请到内网 GitHub 检索 skillharbor 仓库"));
+    assert!(index_html.contains("id=\"stat-pill\""));
+    assert!(index_html.contains("id=\"footer-stats\""));
+    assert!(!index_html.to_ascii_lowercase().contains("spark"));
+
+    assert!(app_js.contains("skillharbor_lang"));
+    assert!(app_js.contains("navigator.language"));
+    assert!(app_js.contains("企业 Agent 技能中心"));
+    assert!(app_js.contains("本地离线预览"));
+    assert!(!app_js.to_ascii_lowercase().contains("spark"));
+
+    assert!(style_css.contains(".lang-btn"));
+    assert!(!style_css.to_ascii_lowercase().contains("spark"));
+}
+
+#[test]
+fn build_site_renders_clone_free_remote_bootstrap_commands() {
+    // Unbound repo falls back to <ghe-host> and <org>/skillharbor placeholders
+    let unbound = make_repo();
+    let unbound_out = tempfile::tempdir().unwrap();
+    build_site(unbound.path(), unbound_out.path()).unwrap();
+    let unbound_html = fs::read_to_string(unbound_out.path().join("index.html")).unwrap();
+    assert!(unbound_html.contains("curl.exe -fsSL \"https://&lt;ghe-host&gt;/&lt;org&gt;/skillharbor/raw/main/scripts/bootstrap.ps1\""));
+    assert!(unbound_html.contains("$env:TEMP\\skillharbor-bootstrap.ps1"));
+    assert!(unbound_html.contains("powershell -ExecutionPolicy Bypass -File"));
+    assert!(unbound_html.contains("-HostName \"&lt;ghe-host&gt;\" -Repo \"&lt;org&gt;/skillharbor\" -Agent copilot -Adopt"));
+    assert!(unbound_html.contains("curl -fsSL \"https://&lt;ghe-host&gt;/&lt;org&gt;/skillharbor/raw/main/scripts/bootstrap.sh\" | HARBOR_GITHUB_HOST=\"&lt;ghe-host&gt;\" bash -s -- --repo \"&lt;org&gt;/skillharbor\" --agent opencode --adopt"));
+    assert!(unbound_html.contains("export HTTPS_PROXY="));
+    assert!(unbound_html.contains("export HARBOR_NETWORK_MODE=proxy-whitelist"));
+    assert!(unbound_html.contains("export HARBOR_GITHUB_HOST=\"&lt;ghe-host&gt;\""));
+    assert!(unbound_html.contains("export HARBOR_CA_BUNDLE="));
+    assert!(unbound_html.contains("--cacert \"$HARBOR_CA_BUNDLE\""));
+
+    // site.json with github_host + repo binds all three remote commands
+    let site_bound = make_repo();
+    write_file(
+        &site_bound.path().join("site.json"),
+        r#"{"github_host": "https://ghe.corp.example/", "repo": "platform/skillharbor"}"#,
+    );
+    let site_out = tempfile::tempdir().unwrap();
+    build_site(site_bound.path(), site_out.path()).unwrap();
+    let site_html = fs::read_to_string(site_out.path().join("index.html")).unwrap();
+    assert!(site_html.contains("https://ghe.corp.example/platform/skillharbor/issues/new?template=skill-gap.yml"));
+    assert!(site_html.contains("https://ghe.corp.example/platform/skillharbor/raw/main/scripts/bootstrap.ps1"));
+    assert!(site_html.contains("https://ghe.corp.example/platform/skillharbor/raw/main/scripts/bootstrap.sh"));
+    assert!(site_html.contains("-HostName \"ghe.corp.example\" -Repo \"platform/skillharbor\" -Agent copilot -Adopt"));
+    assert!(site_html.contains("HARBOR_GITHUB_HOST=\"ghe.corp.example\" bash -s -- --repo \"platform/skillharbor\" --agent opencode --adopt"));
+    assert!(site_html.contains("export HARBOR_GITHUB_HOST=\"ghe.corp.example\""));
+
+    // .git/config fallback handles SSH remote and preserves repo names ending in g/i/t
+    let git_bound = make_repo();
+    write_file(
+        &git_bound.path().join(".git/config"),
+        "[remote \"origin\"]\n\turl = git@git.corp.local:eng/toolkit.git\n",
+    );
+    let git_out = tempfile::tempdir().unwrap();
+    build_site(git_bound.path(), git_out.path()).unwrap();
+    let git_html = fs::read_to_string(git_out.path().join("index.html")).unwrap();
+    assert!(git_html.contains("https://git.corp.local/eng/toolkit/issues/new?template=skill-gap.yml"));
+    assert!(git_html.contains("https://git.corp.local/eng/toolkit/raw/main/scripts/bootstrap.ps1"));
+    assert!(git_html.contains("https://git.corp.local/eng/toolkit/raw/main/scripts/bootstrap.sh"));
+    assert!(git_html.contains("-HostName \"git.corp.local\" -Repo \"eng/toolkit\" -Agent copilot -Adopt"));
+}
+
+#[test]
+fn build_site_detail_page_bilingual_and_xss_escaping() {
+    let repo = make_repo();
+    write_file(
+        &repo.path().join("site.json"),
+        r#"{"github_host": "evil.example\"><script>alert(1)</script>", "repo": "acme/demo</pre><script>alert(2)</script>"}"#,
+    );
+    write_file(
+        &repo.path().join("scenarios.yaml"),
+        "\
+scenarios:
+  - id: xss
+    name: \"Bad <img src=x onerror=alert(1)>\"
+    name_zh: \"中文<script>alert(3)</script>\"
+    description_zh: \"描述\\\"<script>alert(4)</script>\"
+    keywords: [xss]
+",
+    );
+    let out = tempfile::tempdir().unwrap();
+    build_site(repo.path(), out.path()).unwrap();
+
+    let index_html = fs::read_to_string(out.path().join("index.html")).unwrap();
+    assert!(!index_html.contains("<script>alert("));
+    assert!(!index_html.contains("</pre><script>"));
+    assert!(!index_html.contains("<img src=x onerror="));
+    assert!(index_html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(index_html.contains("&lt;script&gt;alert(3)&lt;/script&gt;"));
+    assert!(index_html.contains("&lt;img src=x onerror=alert(1)&gt;"));
+
+    let detail_html = fs::read_to_string(out.path().join("skills/docx/index.html")).unwrap();
+    assert!(detail_html.contains("id=\"lang-toggle\""));
+    assert!(detail_html.contains("skillharbor_lang"));
+    assert!(detail_html.contains("navigator.language"));
+    assert!(detail_html.contains("data-i18n=\"back_catalog\""));
+    assert!(detail_html.contains("data-i18n=\"detail_usage_title\""));
+    assert!(detail_html.contains("data-i18n=\"detail_provenance_title\""));
+    assert!(detail_html.contains("data-i18n=\"meta_version\""));
+    assert!(detail_html.contains("返回 skillharbor 目录"));
+    assert!(detail_html.contains("来源溯源与完整性校验"));
+    assert!(!detail_html.contains("<script src="));
+    assert!(!detail_html.to_ascii_lowercase().contains("spark"));
+}
