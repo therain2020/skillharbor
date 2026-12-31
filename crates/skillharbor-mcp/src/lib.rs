@@ -1,10 +1,15 @@
-//! MCP server exposing skillharbor's five skill tools to agents.
+//! MCP server exposing skillharbor's five skill tools to agents, plus
+//! deterministic client config setup and local skill adoption helpers.
 
+pub mod adopt;
 pub mod ops;
 pub mod server;
+pub mod setup;
 
+pub use adopt::*;
 pub use ops::*;
 pub use server::{serve_stdio, HarborServer};
+pub use setup::*;
 
 use std::path::PathBuf;
 
@@ -17,7 +22,7 @@ pub struct ServerConfig {
     pub catalog_repo: PathBuf,
     /// Agent project root (install target + lockfile).
     pub root: PathBuf,
-    /// skillharbor data home (ledger, gaps).
+    /// skillharbor data home (ledger, gaps, adopted local catalog).
     pub home: PathBuf,
     /// Optional GitHub token for restricted skills.
     pub github_token: Option<String>,

@@ -30,6 +30,9 @@ pub struct SourceEntry {
     pub visibility: String,
     #[serde(default)]
     pub team: Option<String>,
+    /// Optional explicit compliance tier: `corp` | `dept` | `team`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
     #[serde(default = "default_on_change")]
     pub on_change: String,
 }
@@ -88,6 +91,17 @@ pub fn remove_source(path: &Path, name: &str) -> Result<SourceEntry, CatalogErro
     Ok(removed)
 }
 
+pub fn normalize_source_tier(raw: &str) -> Result<String, CatalogError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "corp" | "company" | "enterprise" => Ok("corp".to_string()),
+        "dept" | "department" | "bu" | "division" => Ok("dept".to_string()),
+        "team" | "local" => Ok("team".to_string()),
+        other => Err(CatalogError::Invalid(format!(
+            "source tier must be `corp`, `dept`, or `team`: {other}"
+        ))),
+    }
+}
+
 fn validate_source(mut entry: SourceEntry) -> Result<SourceEntry, CatalogError> {
     let name = entry.name.trim().to_string();
     if !is_valid_name(&name) {
@@ -138,6 +152,11 @@ fn validate_source(mut entry: SourceEntry) -> Result<SourceEntry, CatalogError> 
         .team
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
+
+    entry.tier = match entry.tier.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+        Some(raw) => Some(normalize_source_tier(&raw)?),
+        None => None,
+    };
 
     entry.on_change = entry.on_change.trim().to_ascii_lowercase();
     if entry.on_change.is_empty() {

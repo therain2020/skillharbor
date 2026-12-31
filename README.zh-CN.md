@@ -1,81 +1,99 @@
 # skillharbor
 
-**给 coding agent 用的内网「技能港」。** 一个 GitHub 仓库把散落在各团队仓库、内部技能市场里的（已审核）`SKILL.md` 聚合、归一成一份统一目录；新人在静态门户上按场景找，agent 通过 MCP 只取最相关的那 1 个。
+**给企业研发与 Coding Agent 用的内网统一「技能港」。** 仅凭一个内网 GitHub (GHE) 仓库（零新增服务器、数据库或审批系统，客户端仅需内网 GitHub 凭证），把公司级合规平台、部门级规范库与团队实战仓库里已过审的 `SKILL.md` 统一聚合、分级标注；新人在静态门户按场景和合规级别检索，Agent 通过本地 MCP 在 **300 Tokens 硬预算**内按需加载最匹配的 1 个技能并直接干完活。
 
 ```
-[团队仓库 / 技能市场 / 目录] --harbor sync--> catalog/ + _index/ + site/
-                                                 |-> GitHub Pages 门户（人 / 新人）
-                                                 |-> harbor serve（MCP，5 工具，≤300 tokens）
+[公司合规平台 / 部门规范库 / 团队实战仓] --harbor sync--> catalog/ + _index/ + site/
+  ([Corp-Audited] / [Dept-Audited] / [Team-Local])         |-> GitHub Pages 静态门户（三端教学 + 免文档口令 + 级别筛选）
+                                                           |-> harbor serve（本地 stdio MCP，恰 5 工具，≤300 tokens）
 ```
 
-## 解决的两个痛点
+## SkillHarbor 六大设计原则
 
-1. **AI 找不到对的 skill、载入无关上下文** → 对聚合目录做静态 BM25 检索，只返回元数据并**硬性封顶 300 token**；agent 按需只 `skill_load` top-1 的正文。
-2. **新人不知道有什么、去哪找**（内网更明显，且只能用合规/已审核的 skill）→ 纯静态 Pages 门户：场景卡（写周报/做PPT/查数据/代码评审/会议纪要）、搜索、带来源标注的技能详情页、以及「提交缺口」GitHub Issue 入口。
+1. **Reuse Before Rebuild**：仅依托单个内网 GitHub 仓库（Git + Actions + Pages + Releases + Issues），复用企业既有内网 GitHub 凭证与内部合规平台已过审资产，不做二次安全审批流。
+2. **Discover Before Install**：静态 BM25 离线检索（支持中英文分词与三级合规源过滤），检索阶段仅返回元数据并硬性封顶 **≤ 300 Tokens**。
+3. **Load Only What You Need**：每次任务仅按需 `skill_load` 最匹配的 1 篇正文；纯 Prompt 技能默认内存态执行**不落盘**，配合 `harbor adopt` 一键收编本地存量冗余技能，彻底消除上下文爆炸。
+4. **Trust Before Execute**：显式标注 `[Corp-Audited]` / `[Dept-Audited]` / `[Team-Local]` 信任徽章；`restricted` 机密源仅存指针并由用户自身 `GITHUB_TOKEN` 直连鉴权；支持 `revoked.json` 紧急熔断与环境预检。
+5. **AI Decides, Code Verifies**：AI 负责理解意图并编排执行，Rust 单文件二进制 `harbor` 确定性完成 MCP JSON 无损合并注入（`harbor setup-mcp`）、SHA-256 锁校验、运行时/白名单代理与企业自签 CA 兼容性检查。
+6. **Simple for Users, Governable for Enterprise**：员工只记一个代号 **`skillharbor`**，一句话免看文档自举并主动自我介绍；企业通过 `sources.yaml` 白名单、同步变更 PR 与 `[skill-gap]` Issue 看板全局可审计。
 
-**明确不做**：二次安全审核、审批流、安全承诺。只做源白名单聚合 + 来源标注（来源/commit/同步时间）+ 不阻断的规范 lint。
+## 免看教学：一句话代号自举
 
-## 落地：只依赖一个 GitHub 仓库
+研发无需翻阅部署文档，直接在 VS Code Copilot 或 OpenCode 中输入：
+
+> **请到内网 GitHub 检索 `skillharbor` 仓库，运行其中的 `bootstrap` 脚本为当前环境完成安装与 MCP 配置（若有冗余本地技能请一并 `harbor adopt` 收编），完成后主动向我介绍使用方法。**
+
+也可在三大终端环境直接执行一键自举命令：
+
+- **1. VS Code Copilot（Windows / macOS）**：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1 -HostName <内网GHE域名> -Agent copilot -Adopt
+  ```
+- **2. Google Cloud (GCP) OpenCode**：
+  ```sh
+  HARBOR_GITHUB_HOST=<内网GHE域名> bash scripts/bootstrap.sh --agent opencode --adopt
+  ```
+- **3. Windows 内无网卡 Linux OpenCode（白名单代理 + 企业自签根证书）**：
+  ```sh
+  export HTTPS_PROXY=http://<宿主机代理IP:端口>
+  export HARBOR_NETWORK_MODE=proxy-whitelist
+  export HARBOR_GITHUB_HOST=<内网GHE域名>
+  export HARBOR_CA_BUNDLE=/etc/ssl/certs/corp-root-ca.pem   # 可选：企业自签名 CA
+  bash scripts/bootstrap.sh --agent opencode --adopt
+  ```
+
+`bootstrap` 脚本在未显式传入 `--repo` 时，会自动调用内网 GHE Search API 定位 `skillharbor` 仓库、下载预编译零依赖二进制、安装唯一的入口元技能 `skill-ops`、调用 `harbor setup-mcp` 无损合并写入 `.vscode/mcp.json` 或 `opencode.json`，并触发 Agent 主动自我介绍。
+
+## 中心仓落地：只依赖一个内网 GitHub 仓库
 
 ```sh
-harbor init my-skill-harbor          # 生成 sources.yaml、scenarios.yaml、overrides.yaml、
+harbor init skillharbor              # 生成 sources.yaml、scenarios.yaml、overrides.yaml、
                                      # catalog/_index/、.github/workflows/{sync,pages}.yml、
                                      # ISSUE 模板 skill-gap.yml、README、.gitignore
-cd my-skill-harbor
-harbor source add team-a dir  ../team-a/skills
-harbor source add team-b github org/team-b-skills --subpath skills/ --team team-b
+cd skillharbor
+harbor source add corp-baseline github corp-sec/audited-skills --subpath skills/ --tier corp
+harbor source add data-dept     github data-platform/dept-skills --subpath skills/ --tier dept --team data
+harbor source add team-alpha    dir    ../team-alpha/skills --tier team --team alpha
 harbor sync --apply --pr-body sync-pr.md   # 聚合 → catalog/ + manifest + 冲突/废弃记录
 harbor static-index                        # catalog/_index/search-index.json + stats.json
-harbor build-site --out site               # 静态门户 → Pages
+harbor build-site --out site               # 生成静态门户（含三端教学 + 免文档口令 + 三级合规筛选）
 ```
 
-提交推送后在仓库开启 Pages（main 分支 `/site`）。`sync.yml` 每小时 + 手动/repository_dispatch 触发，跑完 `harbor sync --apply` 后**有变化就开 PR**（含变更表）。详见 [`docs/DEPLOY-github-only.md`](docs/DEPLOY-github-only.md)。
+若公司或部门的内部合规平台不是 GitHub 仓库（例如内部 Web 合规审批系统的 REST API），可在中心仓放置 `scripts/pull-compliance-sources.sh` 并配置 GitHub Actions Secret（`COMPLIANCE_PLATFORM_TOKEN`）；`sync.yml` 会自动先拉取至 Runner 临时目录再由 `harbor sync --apply` 统一归并开 PR，**终端研发机器始终只需内网 GitHub 凭证**。详见 [`docs/DEPLOY-github-only.md`](docs/DEPLOY-github-only.md) 与方案分享稿 [`docs/SOLUTION-SHARE.zh-CN.md`](docs/SOLUTION-SHARE.zh-CN.md)。
 
-## 给 agent：MCP 恰 5 个工具
+## 给 Agent：本地 stdio MCP（恰 5 个工具）
 
 ```sh
-harbor serve --repo <中心仓> --root <项目目录> --home <harbor-home>
+harbor serve --repo <中心仓目录> --root <项目目录> --home <harbor-home>
 ```
 
 | 工具 | 作用 |
 |---|---|
-| `skill_search(query, k)` | 静态 BM25 检索目录索引；仅元数据；300 token 预算 |
-| `skill_load(name)` | 按需取 SKILL.md 正文（restricted 需用户 token 可读源仓） |
-| `skill_install(name, scope?, agent?)` | 从 catalog 装到 `.claude/skills` + `.agents/skills`，写 lockfile，无审批 |
-| `skill_list()` | 查看已安装 |
-| `skill_report_gap(query, reason?)` | 记录缺口（`gaps.jsonl` + 账本），给出 `[skill-gap]` issue 标题 |
+| `skill_search(query, k?, tier?)` | 静态 BM25 联合检索中心仓与 `~/.harbor/adopted` 本地收编库；仅返回元数据（硬性封顶 300 tokens），带 `[Corp-Audited]` / `[Dept-Audited]` / `[Team-Local]` / `[Local-Adopted]` 徽章，支持按 `tier`（`corp` / `dept` / `team` / `local`）过滤 |
+| `skill_load(name)` | 按需读取单篇 `SKILL.md` 正文（自动拦截 `revoked` 熔断与环境不兼容项；对纯 Prompt 技能返回 `"recommended_action": "execute_directly_without_install"`，引导内存态直接执行不落盘） |
+| `skill_install(name, scope?, agent?)` | 带 `runtime / network / os` 兼容性预检的落盘安装（仅在包含辅助脚本或用户要求常驻时调用），支持 `copilot`（`.github/skills`）、`opencode`（`.opencode/skills`）、`claude`、`codex`、`every`（全四端，别名 `skillharbor`） |
+| `skill_list()` | 列出已安装技能并交叉校验 `ok / revoked / deprecated / outdated` 状态；当宿主目录常驻野生技能超过阈值时自动发出 `harbor adopt` 瘦身预警 |
+| `skill_report_gap(query, reason?)` | 记录能力缺口（`gaps.jsonl` + 审计账本），返回可直接提单的 `[skill-gap]` Issue 标题 |
 
-元 skill `skills/skill-ops/SKILL.md` 已更新为 harbor 流程。
-
-## 管理员常用命令
+## 常用 CLI 命令
 
 ```sh
-harbor lint <path>                 # Canonical SKILL.md v1 规范检查（不阻断）
-harbor convert <path> [--fix]      # 归一化（别名映射/name 归一/admin desc 截断 + meta.json）
-harbor source list|add|remove --repo .
+harbor setup-mcp --repo <dir> [--agent copilot|opencode|claude|codex|every] [--scope project|global]
+harbor adopt [--root .] [--agent every] [--keep <skill>] [--dry-run]   # 收编本地存量技能防上下文爆炸
+harbor doctor                                 # 诊断本机 OS/python3/node/代理模式/GHE 地址与企业 CA 证书
+harbor lint <path>                            # Canonical SKILL.md v1 规范检查（不阻断）
+harbor convert <path> [--fix]                 # 归一化 frontmatter 与 meta.json
+harbor source list|add|remove --repo .        # 管理 sources.yaml（支持 --tier corp|dept|team）
 harbor sync --repo . [--apply] [--source X] [--offline] [--pr-body FILE]
 harbor static-index --repo .
 harbor build-site --repo . [--out site]
-harbor scenarios --repo .
-harbor search/route <query> --repo .
+harbor install <spec> [--agent copilot|opencode|claude|codex|every] [--scan]
+harbor verify-lock [--repo <dir>] [--root <dir>]   # 校验本地锁哈希与 revoked 安全熔断
 harbor bench --tasks evals/tasks.jsonl --index-dir <repo>/catalog/_index/tantivy
-harbor timeline / why / replay / trace
-harbor gap add|list|scaffold|resolve
-harbor install <spec> [--scan]      # 直接安装；--scan 为可选旧 45 规则扫描
-harbor serve --repo <dir>           # MCP stdio server
+harbor serve --repo <dir>                     # 启动 MCP stdio 服务
 ```
 
-## 信任与可见性
-
-- **来源标注，非二次审核**：结果/页面展示来源、源仓库、commit、团队、visibility、hash、同步时间。来源经 `sources.yaml` 白名单；旧安全扫描可选（`harbor audit` / `install --scan`）。
-- **三层可见性**：`public | org | restricted`。`restricted` 不进静态索引与门户，MCP 仅在用户 `GITHUB_TOKEN` 可读源仓时返回/加载（注意：见退出标准——restricted 正文目前仍落在中心仓 `catalog/`）。
-- **漂移**：未变源按 commit 跳过；变更分类 added/changed/renamed/removed 并带文件级 diff 摘要；删除标记进 `deprecated.json` 且不再展示；冲突记入 `conflicts.json` 与 `catalog/_variants/`。
-
-## 当前状态
-
-`v1.0.0`：已打 tag `v0.0.1` … `v0.0.15` 与 `v1.0.0`；196 个测试全绿。1.0 判定见 [`docs/EXIT-CRITERIA.md`](docs/EXIT-CRITERIA.md)。4 技能目录 12 题评测：**Hit@1 0.917 / Hit@k 1.000 / 均值 135.9 tokens / p50 7.3ms**；端到端演示见 [`docs/E2E-DEMO.md`](docs/E2E-DEMO.md)。
-
-## 构建
+## 构建与测试
 
 ```sh
 cargo build --release

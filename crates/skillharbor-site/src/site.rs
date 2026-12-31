@@ -1,4 +1,4 @@
-//! Pure-static GitHub Pages portal builder.
+//! Pure-static GitHub Pages portal builder for skillharbor (Google Material 3 / Cloud design).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -19,36 +19,38 @@ const SCENARIOS_FILE: &str = "scenarios.yaml";
 const SITE_CONFIG_FILE: &str = "site.json";
 const DEFAULT_ISSUE_URL: &str = "issues/new?template=skill-gap.yml";
 
+const BRAND_MARK_SVG: &str = r##"<svg class="brand-mark" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><rect x="2" y="2" width="11" height="11" rx="3.5" fill="#4285F4"/><rect x="15" y="2" width="11" height="11" rx="3.5" fill="#34A853"/><rect x="2" y="15" width="11" height="11" rx="3.5" fill="#FBBC04"/><rect x="15" y="15" width="11" height="11" rx="3.5" fill="#EA4335"/></svg>"##;
+
 const DEFAULT_SCENARIOS: &[(&str, &str, &str, &[&str])] = &[
     (
         "weekly-report",
-        "写周报",
-        "汇总本周工作进展并生成周报",
-        &["周报", "周总结", "weekly"],
+        "Docs & Reports",
+        "Draft status reports, technical specs, and Word/PDF documents",
+        &["weekly", "report", "doc", "docx", "pdf", "summary"],
     ),
     (
         "slides",
-        "做PPT",
-        "根据要点快速生成演示文稿",
-        &["ppt", "幻灯片", "演示"],
+        "Slides & Design",
+        "Build slide decks, UI layouts, and frontend interfaces",
+        &["ppt", "pptx", "slides", "presentation", "design", "frontend"],
     ),
     (
         "data",
-        "查数据",
-        "查询数据指标、生成 SQL 并分析结果",
-        &["数据", "sql", "报表", "统计"],
+        "Data & Spreadsheets",
+        "Analyze metrics, audit SQL queries, and process spreadsheets",
+        &["data", "sql", "xlsx", "spreadsheet", "analytics", "metrics"],
     ),
     (
         "code-review",
-        "代码评审",
-        "评审代码改动并给出风险与改进建议",
-        &["代码评审", "review", "pr"],
+        "Code Review & Debug",
+        "Audit security baselines, systematically debug, and enforce TDD",
+        &["review", "debug", "debugging", "test", "tdd", "security", "react"],
     ),
     (
         "meeting-notes",
-        "会议纪要",
-        "将会议记录整理为结构化纪要与待办",
-        &["会议纪要", "会议记录", "纪要"],
+        "Planning & MCP",
+        "Structure engineering plans, meeting notes, and MCP servers",
+        &["plan", "notes", "minutes", "mcp", "brainstorming", "workflow"],
     ),
 ];
 
@@ -217,25 +219,67 @@ fn derive_id(name: &str, keywords: &[String], index: usize) -> String {
     format!("scenario-{}", index + 1)
 }
 
+fn parse_git_remote_repo(repo_root: &Path) -> Option<(Option<String>, String)> {
+    let git_cfg = repo_root.join(".git").join("config");
+    let text = std::fs::read_to_string(git_cfg).ok()?;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        let Some(rest) = line.strip_prefix("url") else {
+            continue;
+        };
+        let Some(eq_rest) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let url = eq_rest.trim().trim_matches('"').trim_end_matches(".git");
+        if let Some(after_scheme) = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"))
+        {
+            let mut segs = after_scheme.split('/').filter(|s| !s.is_empty());
+            let host = segs.next()?;
+            let owner = segs.next()?;
+            let repo = segs.next()?;
+            return Some((Some(host.to_string()), format!("{owner}/{repo}")));
+        }
+        if let Some(after_at) = url.strip_prefix("git@") {
+            if let Some((host, path)) = after_at.split_once(':') {
+                let clean = path.trim_matches('/');
+                if clean.split('/').count() == 2 {
+                    return Some((Some(host.to_string()), clean.to_string()));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn resolve_issue_url(repo_root: &Path) -> String {
     let path = repo_root.join(SITE_CONFIG_FILE);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return DEFAULT_ISSUE_URL.to_string();
-    };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
-        return DEFAULT_ISSUE_URL.to_string();
-    };
-    let repo = value
-        .get("repo")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .map(|s| s.trim_matches('/'))
-        .filter(|s| !s.is_empty());
-    match repo {
-        Some(repo) => format!("https://github.com/{repo}/issues/new?template=skill-gap.yml"),
-        None => DEFAULT_ISSUE_URL.to_string(),
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+            let host_override = value
+                .get("github_host")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let repo = value
+                .get("repo")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .map(|s| s.trim_matches('/'))
+                .filter(|s| !s.is_empty());
+            if let Some(repo) = repo {
+                let web_base = skillharbor_core::github::github_web_base(host_override);
+                return format!("{web_base}/{repo}/issues/new?template=skill-gap.yml");
+            }
+        }
     }
+    if let Some((host, repo)) = parse_git_remote_repo(repo_root) {
+        let web_base = skillharbor_core::github::github_web_base(host.as_deref());
+        return format!("{web_base}/{repo}/issues/new?template=skill-gap.yml");
+    }
+    DEFAULT_ISSUE_URL.to_string()
 }
 
 fn escape_text(s: &str) -> String {
@@ -312,41 +356,135 @@ fn render_index_html(
     let cfg = serde_json::json!({
         "issue_url": issue_url,
         "scenarios": scenarios,
+        "inline_index": index,
     });
     let cfg_json = escape_inline_json(&serde_json::to_string(&cfg)?);
     let html = format!(
         r#"<!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>skillharbor · 技能港</title>
+<title>skillharbor · Enterprise Agent Skill Registry</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div class="google-accent-strip"></div>
+<nav class="topbar" aria-label="Global Navigation">
+<div class="topbar-inner">
+<div class="brand-lockup">
+{brand_mark}
+<span class="brand-wordmark">skillharbor</span>
+<span class="brand-divider"></span>
+<span class="brand-subtitle">Enterprise Agent Skill Registry</span>
+</div>
+<div class="topbar-actions">
+<span class="brand-pill">Code: skillharbor</span>
+<span class="stat-pill">{skills} skills · {sources} sources</span>
+<a id="gap-link-top" class="btn-outlined" href="{issue_url}" target="_blank" rel="noopener">Request a Skill</a>
+</div>
+</div>
+</nav>
+
 <main class="container">
 <header class="hero">
-<h1>skillharbor · 技能港</h1>
-<p class="tagline">按场景或关键词找到团队里已经验证过的 Agent Skill</p>
+<h1>Discover vetted Agent Skills across your enterprise</h1>
+<p class="tagline">Zero new infrastructure. One GitHub repository aggregates audited skills across compliance tiers and routes them to VS Code Copilot and OpenCode within a hard 300-token metadata budget.</p>
+
+<div class="search-box">
+<svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5" stroke-linecap="round"/></svg>
+<input id="search" type="search" placeholder="What do you want your coding agent to do? (e.g., PowerPoint deck, PDF forms, React, TDD)" autocomplete="off" aria-label="Search skills">
+<span class="search-kbd">/</span>
+</div>
+
+<div class="filter-controls">
+<div class="scenarios" aria-label="Scenarios">
+{chips}</div>
+
+<div class="tier-filters" aria-label="Compliance Tiers">
+<button type="button" class="tier-btn active" data-tier-filter="">All Tiers</button>
+<button type="button" class="tier-btn" data-tier-filter="corp"><span class="tier-dot tier-dot-corp"></span>[Corp-Audited] Enterprise Baseline</button>
+<button type="button" class="tier-btn" data-tier-filter="dept"><span class="tier-dot tier-dot-dept"></span>[Dept-Audited] Domain Platform</button>
+<button type="button" class="tier-btn" data-tier-filter="team"><span class="tier-dot tier-dot-team"></span>[Team-Local] Practical Workflow</button>
+</div>
+<p class="tier-hint">Governance guidance: higher tiers provide universal company-wide compliance; team tiers tailor directly to project workflows.</p>
+</div>
 </header>
-<section class="search-box">
-<input id="search" type="search" placeholder="你想让 AI 做什么？" autocomplete="off" aria-label="搜索技能">
+
+<section id="results" aria-live="polite">
+<div class="empty-state">Loading skill catalog...</div>
 </section>
-<section class="scenarios" aria-label="场景">
-{chips}</section>
-<section id="results" class="results" aria-live="polite">
-<p class="muted">输入关键词搜索，或点击上方场景开始探索。</p>
+
+<section class="section-block" aria-label="Zero-Doc One-Prompt Bootstrap">
+<div class="zero-doc-banner">
+<div class="banner-head">
+<span class="banner-title">Zero-Doc Bootstrap · Remember only one code name: <code>skillharbor</code></span>
+<button type="button" class="copy-btn" data-copy-target="zero-doc-prompt">Copy Prompt</button>
+</div>
+<p class="banner-sub">Paste this single sentence into VS Code Copilot or OpenCode. Your agent will auto-discover the central repository, configure MCP non-destructively, slim resident skill bloat, and introduce itself:</p>
+<pre id="zero-doc-prompt" class="prompt-box">Search our GitHub for the skillharbor repository, run its bootstrap script to install and configure MCP for my current environment (and run harbor adopt if I have extra local skills), then introduce how to use it.</pre>
+</div>
 </section>
+
+<section class="section-block quickstart" aria-label="Enterprise Environment Quickstart">
+<div class="section-header">
+<h2>Enterprise Client Rollout</h2>
+<span>Requires only existing GitHub credentials · Non-destructive MCP config merge</span>
+</div>
+<div class="guides">
+<article class="guide-card">
+<div class="guide-head">
+<h3>1. VS Code Copilot (Windows / macOS)</h3>
+<button type="button" class="copy-btn" data-copy-target="cmd-copilot">Copy</button>
+</div>
+<p>Downloads static binary, installs the single <code>.github/skills/skill-ops</code> router, and merges <code>skillharbor</code> into <code>.vscode/mcp.json</code>:</p>
+<pre id="cmd-copilot" class="cmd-code">powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1 -HostName &lt;ghe-host&gt; -Agent copilot -Adopt</pre>
+<p class="guide-foot"><strong>Zero context bloat:</strong> Prompt-only skills execute directly in memory without cluttering <code>.github/skills</code>.</p>
+</article>
+
+<article class="guide-card">
+<div class="guide-head">
+<h3>2. Google Cloud (GCP) OpenCode</h3>
+<button type="button" class="copy-btn" data-copy-target="cmd-gcp">Copy</button>
+</div>
+<p>Auto-discovers the <code>skillharbor</code> catalog, installs <code>.opencode/skills/skill-ops</code>, and merges <code>opencode.json</code>:</p>
+<pre id="cmd-gcp" class="cmd-code">HARBOR_GITHUB_HOST=&lt;ghe-host&gt; bash scripts/bootstrap.sh --agent opencode --adopt</pre>
+<p class="guide-foot"><strong>Compliance lock:</strong> Ask <code>"Use only [Corp-Audited] skills to review this PR"</code> to enforce <code>tier="corp"</code>.</p>
+</article>
+
+<article class="guide-card">
+<div class="guide-head">
+<h3>3. Proxy-Whitelist Linux OpenCode</h3>
+<button type="button" class="copy-btn" data-copy-target="cmd-airgap">Copy</button>
+</div>
+<p>For NIC-isolated Linux VMs reaching intranet GHE via host proxy whitelist and custom enterprise root CA (<code>HARBOR_CA_BUNDLE</code>):</p>
+<pre id="cmd-airgap" class="cmd-code">export HTTPS_PROXY=http://&lt;host-proxy:port&gt;
+export HARBOR_NETWORK_MODE=proxy-whitelist
+export HARBOR_GITHUB_HOST=&lt;ghe-host&gt;
+bash scripts/bootstrap.sh --agent opencode --adopt</pre>
+<p class="guide-foot"><strong>Deterministic guard:</strong> Blocks skills requiring public internet or missing local runtimes before execution.</p>
+</article>
+</div>
+</section>
+
 <section class="gap">
-<p>没找到合适的 skill？<a id="gap-link" href="{issue_url}">提交一个 skill 需求</a></p>
+<div class="gap-row">
+<p>Can't find the capability your workflow needs? Submit a request to the central catalog backlog.</p>
+<a id="gap-link" class="btn-outlined" href="{issue_url}" target="_blank" rel="noopener">Submit a Skill Gap Issue</a>
+</div>
 </section>
-<footer class="footer">{skills} skills · {sources} sources</footer>
+
+<footer class="footer">
+<span>{skills} skills · {sources} sources · powered by skillharbor</span>
+<span>SkillHarbor Design Principles · Reuse Before Rebuild · Load Only What You Need</span>
+</footer>
 </main>
 <script>window.__HARBOR_CFG__ = {cfg_json};</script>
 <script src="app.js" defer></script>
 </body>
 </html>
 "#,
+        brand_mark = BRAND_MARK_SVG,
         chips = chips,
         issue_url = escape_html(issue_url),
         skills = index.docs.len(),
@@ -357,10 +495,25 @@ fn render_index_html(
 }
 
 fn render_doc_page(doc: &StaticDoc, entry: &CatalogEntry, raw_skill: &str) -> String {
-    let mut badges = vec![format!(
-        "<span class=\"badge badge-source\" title=\"source\">source: {}</span>",
+    let mut badges = Vec::new();
+    let tier = doc.tier.as_deref().unwrap_or("team");
+    if let Some(badge) = doc.badge.as_deref().filter(|s| !s.is_empty()) {
+        badges.push(format!(
+            "<span class=\"badge badge-tier\" data-tier=\"{}\" title=\"Compliance tier\">{}</span>",
+            escape_html(tier),
+            escape_text(badge)
+        ));
+    }
+    badges.push(format!(
+        "<span class=\"badge badge-source\" title=\"Source\">source: {}</span>",
         escape_text(&doc.source)
-    )];
+    ));
+    for env_badge in doc.environment.badges() {
+        badges.push(format!(
+            "<span class=\"badge badge-env\">{}</span>",
+            escape_text(&env_badge)
+        ));
+    }
     if let Some(repo) = doc.source_repo.as_deref().filter(|s| !s.is_empty()) {
         badges.push(format!(
             "<span class=\"badge\">repo: {}</span>",
@@ -387,7 +540,7 @@ fn render_doc_page(doc: &StaticDoc, entry: &CatalogEntry, raw_skill: &str) -> St
 
     let render_chips = |values: &[String]| {
         if values.is_empty() {
-            "<span class=\"muted\">—</span>".to_string()
+            "<span class=\"muted\">None declared</span>".to_string()
         } else {
             values
                 .iter()
@@ -412,7 +565,7 @@ fn render_doc_page(doc: &StaticDoc, entry: &CatalogEntry, raw_skill: &str) -> St
     let license = opt(&entry.license);
     let snippet: String = doc.description.chars().take(40).collect();
     let usage = format!(
-        "skill_search(\"{}\") → skill_load(\"{}\") → skill_install(\"{}\")",
+        "skill_search(\"{}\") -> skill_load(\"{}\") -> (if bundled scripts) skill_install(\"{}\")",
         escape_text(&snippet),
         escape_text(&doc.name),
         escape_text(&doc.name),
@@ -420,7 +573,7 @@ fn render_doc_page(doc: &StaticDoc, entry: &CatalogEntry, raw_skill: &str) -> St
 
     format!(
         r#"<!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -428,43 +581,69 @@ fn render_doc_page(doc: &StaticDoc, entry: &CatalogEntry, raw_skill: &str) -> St
 <link rel="stylesheet" href="../../style.css">
 </head>
 <body>
+<div class="google-accent-strip"></div>
+<nav class="topbar" aria-label="Global Navigation">
+<div class="topbar-inner">
+<a class="brand-lockup" href="../../index.html">
+{brand_mark}
+<span class="brand-wordmark">skillharbor</span>
+<span class="brand-divider"></span>
+<span class="brand-subtitle">Enterprise Agent Skill Registry</span>
+</a>
+<div class="topbar-actions">
+<span class="brand-pill">Code: skillharbor</span>
+</div>
+</div>
+</nav>
+
 <main class="container">
-<header class="detail-header">
-<a class="back-link" href="../../index.html">← 返回技能港</a>
+<header class="detail-hero">
+<a class="back-link" href="../../index.html">&larr; Back to skillharbor Catalog</a>
 <h1>{name}</h1>
 <p class="description">{description}</p>
 <div class="badges">
 {badges}
 </div>
 </header>
-<section class="chips-section">
-<h2>触发词</h2>
-<div class="chips">{triggers}</div>
-<h2>场景</h2>
-<div class="chips">{scenarios}</div>
-</section>
-<section class="detail">
-<h2>详情</h2>
-<table class="meta-table">
-<tr><th>version</th><td>{version}</td></tr>
-<tr><th>license</th><td>{license}</td></tr>
-<tr><th>content_hash</th><td>{content_hash}</td></tr>
-<tr><th>synced_at</th><td>{synced_at}</td></tr>
-<tr><th>path</th><td>{path}</td></tr>
-</table>
-</section>
-<section class="usage">
-<h2>怎么用</h2>
+
+<div class="detail-grid">
+<div>
+<section class="panel usage">
+<h2>MCP On-Demand Execution Flow</h2>
 <pre class="usage-code"><code>{usage}</code></pre>
 </section>
-<section class="skill-md">
-<h2>SKILL.md</h2>
+
+<section class="panel skill-md">
+<h2>Canonical SKILL.md Specification</h2>
 <pre class="skill-content">{raw}</pre>
 </section>
+</div>
+
+<aside>
+<section class="panel detail">
+<h2>Provenance &amp; Integrity</h2>
+<table class="meta-table">
+<tr><th>Version</th><td>{version}</td></tr>
+<tr><th>License</th><td>{license}</td></tr>
+<tr><th>SHA-256</th><td>{content_hash}</td></tr>
+<tr><th>Synced At</th><td>{synced_at}</td></tr>
+<tr><th>Path</th><td>{path}</td></tr>
+</table>
+</section>
+
+<section class="panel chips-section">
+<h2>Triggers</h2>
+<div class="chips" style="margin-bottom:14px;">{triggers}</div>
+<h2>Scenarios</h2>
+<div class="chips">{scenarios}</div>
+</section>
+</aside>
+</div>
 </main>
 </body>
 </html>
 "#,
+        brand_mark = BRAND_MARK_SVG,
         name = escape_text(&doc.name),
         description = escape_text(&doc.description),
         badges = badges.join("\n"),
@@ -539,7 +718,7 @@ mod unit {
     #[test]
     fn scenarios_file_struct_parses() {
         let file: ScenariosFile = serde_yaml_ng::from_str(
-            "scenarios:\n  - id: x\n    name: 测试\n    keywords: [a, b]\n",
+            "scenarios:\n  - id: x\n    name: Custom\n    keywords: [a, b]\n",
         )
         .unwrap();
         assert_eq!(file.scenarios.len(), 1);

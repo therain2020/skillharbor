@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use skillharbor_core::env::EnvironmentSpec;
 
 use crate::CatalogError;
 
@@ -11,6 +12,7 @@ pub const RESTRICTED_DIR: &str = "catalog/_restricted";
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const CONFLICTS_FILE: &str = "conflicts.json";
 pub const DEPRECATED_FILE: &str = "deprecated.json";
+pub const REVOKED_FILE: &str = "revoked.json";
 pub const SOURCES_STATE_FILE: &str = "sources_state.json";
 pub const SYNC_PLAN_FILE: &str = "sync-plan.json";
 pub const OVERRIDES_FILE: &str = "overrides.yaml";
@@ -46,12 +48,21 @@ pub struct CatalogEntry {
     pub content_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
+    /// Governance tier: `corp` | `dept` | `team`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
     #[serde(default = "default_visibility")]
     pub visibility: String,
+    #[serde(default, skip_serializing_if = "EnvironmentSpec::is_empty")]
+    pub environment: EnvironmentSpec,
     pub path: String,
     pub synced_at: u64,
     #[serde(default)]
     pub deprecated: bool,
+    #[serde(default)]
+    pub revoked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -124,6 +135,8 @@ pub struct RestrictedPointer {
     pub content_hash: String,
     #[serde(default)]
     pub team: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
     pub visibility: String,
     pub pointer: bool,
 }
@@ -143,6 +156,65 @@ pub struct DeprecatedEntry {
 pub struct DeprecatedFile {
     #[serde(default)]
     pub deprecated: Vec<DeprecatedEntry>,
+}
+
+/// Kill-switch entry for a skill revoked by an upstream compliance platform.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RevokedEntry {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub revoked_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct RevokedFile {
+    #[serde(default)]
+    pub revoked: Vec<RevokedEntry>,
+}
+
+/// Normalizes or infers a governance tier (`corp` | `dept` | `team` | `local`).
+pub fn infer_tier(source: &str, team: Option<&str>, explicit: Option<&str>) -> String {
+    if let Some(t) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        match t.to_ascii_lowercase().as_str() {
+            "corp" | "company" | "enterprise" | "org" => return "corp".to_string(),
+            "dept" | "department" | "bu" | "division" => return "dept".to_string(),
+            "local" | "adopted" => return "local".to_string(),
+            "team" => return "team".to_string(),
+            _ => {}
+        }
+    }
+    let combined = format!(
+        "{} {}",
+        source.to_ascii_lowercase(),
+        team.unwrap_or("").to_ascii_lowercase()
+    );
+    if combined.contains("corp")
+        || combined.contains("company")
+        || combined.contains("enterprise")
+        || combined.contains("platform")
+    {
+        "corp".to_string()
+    } else if combined.contains("dept") || combined.contains("division") {
+        "dept".to_string()
+    } else if combined == "local-adopted " || combined.starts_with("local-adopted") {
+        "local".to_string()
+    } else {
+        "team".to_string()
+    }
+}
+
+/// Human-readable trust badge for a governance tier.
+pub fn tier_badge(tier: &str) -> &'static str {
+    match tier.trim().to_ascii_lowercase().as_str() {
+        "corp" | "company" | "enterprise" => "[Corp-Audited]",
+        "dept" | "department" | "bu" => "[Dept-Audited]",
+        "local" | "adopted" => "[Local-Adopted]",
+        _ => "[Team-Local]",
+    }
 }
 
 pub fn catalog_dir(repo_root: &Path) -> PathBuf {
@@ -202,6 +274,14 @@ pub fn load_deprecated(repo_root: &Path) -> Result<DeprecatedFile, CatalogError>
 
 pub fn save_deprecated(repo_root: &Path, deprecated: &DeprecatedFile) -> Result<(), CatalogError> {
     write_json(&repo_root.join(DEPRECATED_FILE), deprecated)
+}
+
+pub fn load_revoked(repo_root: &Path) -> Result<RevokedFile, CatalogError> {
+    Ok(read_json_opt::<RevokedFile>(&repo_root.join(REVOKED_FILE))?.unwrap_or_default())
+}
+
+pub fn save_revoked(repo_root: &Path, revoked: &RevokedFile) -> Result<(), CatalogError> {
+    write_json(&repo_root.join(REVOKED_FILE), revoked)
 }
 
 pub(crate) fn read_json_opt<T: for<'de> Deserialize<'de>>(

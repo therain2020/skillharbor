@@ -27,7 +27,9 @@ use skillharbor_index::{
 use skillharbor_install::publish::{publish_skill, registry_list};
 use skillharbor_install::sources::{default_registry_root, fetch_with_sources, load_sources};
 use skillharbor_install::{install_prepared, list_installed, uninstall_skill, InstallOptions};
-use skillharbor_mcp::{serve_stdio, ServerConfig};
+use skillharbor_mcp::{
+    adopt_local_skills, serve_stdio, setup_mcp_configs, AdoptOptions, ServerConfig, SetupMcpOptions,
+};
 use skillharbor_site::{build_site, load_scenarios, write_static_artifacts};
 use skillharbor_store::ledger::{summarize, why, Event, Ledger};
 use skillharbor_store::sign::{
@@ -47,9 +49,17 @@ struct Cli {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum AgentArg {
+    #[value(alias = "claude-code")]
     Claude,
+    #[value(alias = "agents", alias = "cursor")]
     Codex,
+    #[value(alias = "vscode-copilot", alias = "github-copilot")]
+    Copilot,
+    #[value(name = "opencode", alias = "open-code")]
+    OpenCode,
     All,
+    #[value(alias = "skillharbor", alias = "all-agents")]
+    Every,
 }
 
 impl From<AgentArg> for Agent {
@@ -57,7 +67,10 @@ impl From<AgentArg> for Agent {
         match a {
             AgentArg::Claude => Agent::Claude,
             AgentArg::Codex => Agent::Codex,
+            AgentArg::Copilot => Agent::Copilot,
+            AgentArg::OpenCode => Agent::OpenCode,
             AgentArg::All => Agent::All,
+            AgentArg::Every => Agent::Every,
         }
     }
 }
@@ -115,6 +128,16 @@ enum Cmd {
     },
     /// List installed skills from skills-lock.json
     List {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify installed skills against lockfile hashes and catalog revocation (Kill Switch)
+    VerifyLock {
+        /// Optional central catalog repo root to check revoked/deprecated/outdated status
+        #[arg(long)]
+        repo: Option<PathBuf>,
         #[arg(long)]
         root: Option<PathBuf>,
         #[arg(long)]
@@ -197,6 +220,49 @@ enum Cmd {
         root: Option<PathBuf>,
         #[arg(long)]
         home: Option<PathBuf>,
+    },
+    /// Deterministically merge skillharbor MCP server config into VS Code Copilot, OpenCode, and Claude/Codex JSON files
+    SetupMcp {
+        /// Harbor central repo root (contains catalog/)
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Agent project root
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// skillharbor data home (defaults to $HARBOR_HOME or ~/.harbor)
+        #[arg(long)]
+        home: Option<PathBuf>,
+        #[arg(long, value_enum, default_value = "every")]
+        agent: AgentArg,
+        #[arg(long, value_enum, default_value = "project")]
+        scope: ScopeArg,
+        /// Path to harbor binary written into MCP command
+        #[arg(long)]
+        bin: Option<PathBuf>,
+        /// Optional GitHub Enterprise host (e.g. github.internal.corp)
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Adopt resident local skills from host agent directories into ~/.harbor/adopted/ on-demand BM25 index
+    Adopt {
+        /// Project root containing .github/skills, .opencode/skills, .claude/skills, or .agents/skills
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// skillharbor data home (defaults to $HARBOR_HOME or ~/.harbor)
+        #[arg(long)]
+        home: Option<PathBuf>,
+        #[arg(long, value_enum, default_value = "every")]
+        agent: AgentArg,
+        /// Additional skill names to keep pinned in host directories alongside skill-ops
+        #[arg(long)]
+        keep: Vec<String>,
+        /// Preview skills that would be adopted without modifying disk
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Show the human-readable timeline of recorded actions (god view)
     Timeline {
@@ -442,7 +508,7 @@ enum SourceAction {
         #[arg(long)]
         json: bool,
     },
-    /// Add or replace a source (kind: dir|github)
+    /// Add or replace a source (kind: dir|github; tier: corp|dept|team)
     Add {
         name: String,
         kind: String,
@@ -455,6 +521,9 @@ enum SourceAction {
         visibility: String,
         #[arg(long)]
         team: Option<String>,
+        /// Explicit compliance governance tier: corp | dept | team
+        #[arg(long)]
+        tier: Option<String>,
         #[arg(long, default_value = "commit")]
         on_change: String,
         #[arg(long)]
@@ -511,6 +580,7 @@ pub fn run() -> ExitCode {
             json,
         } => cmd_uninstall(&name, scope.into(), root, json),
         Cmd::List { root, json } => cmd_list(root, json),
+        Cmd::VerifyLock { repo, root, json } => cmd_verify_lock(repo, root, json),
         Cmd::Audit {
             path,
             llm,
@@ -542,6 +612,33 @@ pub fn run() -> ExitCode {
             &query, k, budget, index_dir, repo, no_dense, no_rerank, json,
         ),
         Cmd::Serve { repo, root, home } => cmd_serve(repo, root, home),
+        Cmd::SetupMcp {
+            repo,
+            root,
+            home,
+            agent,
+            scope,
+            bin,
+            host,
+            json,
+        } => cmd_setup_mcp(
+            repo,
+            root,
+            home,
+            agent.into(),
+            scope.into(),
+            bin,
+            host,
+            json,
+        ),
+        Cmd::Adopt {
+            root,
+            home,
+            agent,
+            keep,
+            dry_run,
+            json,
+        } => cmd_adopt(root, home, agent.into(), keep, dry_run, json),
         Cmd::Timeline {
             subject,
             limit,
@@ -658,18 +755,109 @@ fn cmd_parse(path: &Path) -> Result<(), String> {
 
 fn cmd_doctor() -> Result<(), String> {
     let home = paths::skillharbor_home();
+    let host_env = skillharbor_core::env::HostEnvironment::detect();
     let out = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "skillharbor_home": home.to_string_lossy(),
         "exists": home.exists(),
         "library": paths::library_dir().to_string_lossy(),
+        "adopted": paths::adopted_dir().to_string_lossy(),
         "index": paths::index_dir().to_string_lossy(),
         "ledger": paths::ledger_file().to_string_lossy(),
+        "github_web_base": skillharbor_core::github::github_web_base(None),
+        "github_api_base": skillharbor_core::github::github_api_base(None),
+        "github_raw_base": skillharbor_core::github::github_raw_base(None),
+        "ca_bundle": skillharbor_core::github::active_ca_bundle_label(),
+        "host_environment": host_env,
     });
     println!(
         "{}",
         serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
     );
+    Ok(())
+}
+
+fn cmd_verify_lock(repo: Option<PathBuf>, root: Option<PathBuf>, json: bool) -> Result<(), String> {
+    let root = resolve_root(root, Scope::Project)?;
+    let lock = list_installed(&root).map_err(|e| e.to_string())?;
+    let manifest = match repo.as_deref() {
+        Some(r) => Some(skillharbor_catalog::catalog::load_manifest(r).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let mut reports = Vec::new();
+    let mut blocked = 0usize;
+    for entry in &lock.skills {
+        let installed = PathBuf::from(&entry.installed_path);
+        let abs = if installed.is_absolute() {
+            installed
+        } else {
+            root.join(installed)
+        };
+        let mut issues = Vec::new();
+        if !abs.is_dir() {
+            issues.push("missing_dir".to_string());
+            blocked += 1;
+        } else if let Ok(actual) = hash_directory(&abs) {
+            if actual != entry.content_hash {
+                issues.push(format!("hash_mismatch: expected {}, got {actual}", entry.content_hash));
+                blocked += 1;
+            }
+        }
+        if let Some(ref m) = manifest {
+            if let Some(ce) = m.entries.iter().find(|e| e.name == entry.name) {
+                if ce.revoked {
+                    let reason = ce.revoked_reason.as_deref().unwrap_or("revoked upstream");
+                    issues.push(format!("revoked: {reason}"));
+                    blocked += 1;
+                } else if ce.deprecated {
+                    issues.push("deprecated".to_string());
+                } else if !ce.content_hash.is_empty() && ce.content_hash != entry.content_hash {
+                    issues.push("outdated".to_string());
+                }
+            }
+        }
+        let status = if issues.iter().any(|i| i.starts_with("revoked")) {
+            "revoked"
+        } else if issues.iter().any(|i| i.starts_with("hash_mismatch") || i == "missing_dir") {
+            "tampered"
+        } else if !issues.is_empty() {
+            "warning"
+        } else {
+            "ok"
+        };
+        reports.push(serde_json::json!({
+            "name": entry.name,
+            "status": status,
+            "installed_path": entry.installed_path,
+            "issues": issues,
+        }));
+    }
+    if json {
+        let out = serde_json::json!({
+            "checked": reports.len(),
+            "blocked": blocked,
+            "skills": reports,
+        });
+        println!("{}", serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?);
+    } else if reports.is_empty() {
+        println!("no installed skills to verify");
+    } else {
+        for r in &reports {
+            let name = r["name"].as_str().unwrap_or("");
+            let status = r["status"].as_str().unwrap_or("ok");
+            let issues = r["issues"].as_array().map(|a| {
+                a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("; ")
+            }).unwrap_or_default();
+            if issues.is_empty() {
+                println!("[{status}] {name}");
+            } else {
+                println!("[{status}] {name}: {issues}");
+            }
+        }
+    }
+    if blocked > 0 {
+        return Err(format!("{blocked} skill verification blocker(s) found (revoked or tampered)"));
+    }
     Ok(())
 }
 
@@ -1109,6 +1297,124 @@ fn cmd_serve(
     }
     let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     rt.block_on(serve_stdio(cfg)).map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_setup_mcp(
+    repo: Option<PathBuf>,
+    root: Option<PathBuf>,
+    home: Option<PathBuf>,
+    agent: Agent,
+    scope: Scope,
+    bin: Option<PathBuf>,
+    host: Option<String>,
+    json: bool,
+) -> Result<(), String> {
+    let mut cfg = ServerConfig::from_env();
+    if let Some(r) = repo {
+        cfg.catalog_repo = r;
+    }
+    if let Some(r) = root {
+        cfg.root = r;
+    } else {
+        cfg.root = resolve_root(None, scope)?;
+    }
+    if let Some(h) = home {
+        cfg.home = h;
+    }
+    let opts = SetupMcpOptions::from_server_config(&cfg, agent, scope, bin, host);
+    let written = setup_mcp_configs(&opts)?;
+    open_ledger()
+        .append(
+            "setup-mcp",
+            "cli",
+            None,
+            serde_json::json!({
+                "agent": agent.as_str(),
+                "scope": format!("{scope:?}").to_ascii_lowercase(),
+                "files": written.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>(),
+            }),
+        )
+        .ok();
+    if json {
+        let out = serde_json::json!({
+            "agent": agent.as_str(),
+            "written": written.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>(),
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
+    } else {
+        for p in &written {
+            println!("configured MCP client -> {}", p.display());
+        }
+    }
+    Ok(())
+}
+
+fn cmd_adopt(
+    root: Option<PathBuf>,
+    home: Option<PathBuf>,
+    agent: Agent,
+    keep: Vec<String>,
+    dry_run: bool,
+    json: bool,
+) -> Result<(), String> {
+    let root = resolve_root(root, Scope::Project)?;
+    let home = home.unwrap_or_else(paths::skillharbor_home);
+    let report = adopt_local_skills(&AdoptOptions {
+        root,
+        home,
+        agent,
+        keep,
+        dry_run,
+    })?;
+    if !dry_run {
+        open_ledger()
+            .append(
+                "adopt",
+                "cli",
+                None,
+                serde_json::json!({
+                    "adopted": report.adopted,
+                    "kept": report.kept,
+                    "adopted_repo": report.adopted_repo,
+                    "indexed_skills": report.indexed_skills,
+                }),
+            )
+            .ok();
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else if report.adopted.is_empty() {
+        println!(
+            "no unmanaged host skills to adopt (kept: {})",
+            if report.kept.is_empty() {
+                "none".to_string()
+            } else {
+                report.kept.join(", ")
+            }
+        );
+    } else if report.dry_run {
+        println!(
+            "[dry-run] would adopt {} skill(s): {}",
+            report.adopted.len(),
+            report.adopted.join(", ")
+        );
+    } else {
+        println!(
+            "adopted {} skill(s) into {} ({} indexed): {}",
+            report.adopted.len(),
+            report.adopted_repo,
+            report.indexed_skills,
+            report.adopted.join(", ")
+        );
+    }
+    Ok(())
 }
 
 fn open_ledger() -> Ledger {
@@ -1865,12 +2171,13 @@ fn cmd_source(action: SourceAction) -> Result<(), String> {
             } else {
                 for s in &cfg.sources {
                     println!(
-                        "{}\t{}\t{}\tsubpath={}\tvisibility={}\ton_change={}",
+                        "{}\t{}\t{}\tsubpath={}\tvisibility={}\ttier={}\ton_change={}",
                         s.name,
                         s.kind,
                         s.location,
                         s.subpath.clone().unwrap_or_default(),
                         s.visibility,
+                        s.tier.clone().unwrap_or_default(),
                         s.on_change
                     );
                 }
@@ -1885,6 +2192,7 @@ fn cmd_source(action: SourceAction) -> Result<(), String> {
             branch,
             visibility,
             team,
+            tier,
             on_change,
             repo,
         } => {
@@ -1897,6 +2205,7 @@ fn cmd_source(action: SourceAction) -> Result<(), String> {
                 branch,
                 visibility,
                 team,
+                tier,
                 on_change,
             };
             let saved =
@@ -1973,4 +2282,67 @@ fn cmd_sync(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_unified_skillharbor_agents_and_rejects_spark() {
+        let parsed_every = Cli::try_parse_from([
+            "harbor",
+            "setup-mcp",
+            "--repo",
+            ".",
+            "--root",
+            ".",
+            "--agent",
+            "every",
+        ]);
+        assert!(parsed_every.is_ok());
+
+        let parsed_alias = Cli::try_parse_from([
+            "harbor",
+            "setup-mcp",
+            "--repo",
+            ".",
+            "--root",
+            ".",
+            "--agent",
+            "skillharbor",
+            "--host",
+            "github.internal.corp",
+        ]);
+        assert!(parsed_alias.is_ok());
+
+        let parsed_adopt = Cli::try_parse_from([
+            "harbor",
+            "adopt",
+            "--root",
+            ".",
+            "--agent",
+            "opencode",
+            "--keep",
+            "custom-pin",
+            "--dry-run",
+        ]);
+        assert!(parsed_adopt.is_ok());
+
+        let parsed_tier = Cli::try_parse_from([
+            "harbor",
+            "source",
+            "add",
+            "corp-sec",
+            "github",
+            "corp/audited-skills",
+            "--tier",
+            "corp",
+        ]);
+        assert!(parsed_tier.is_ok());
+
+        let rejected_spark =
+            Cli::try_parse_from(["harbor", "install", "local:.", "--agent", "spark"]);
+        assert!(rejected_spark.is_err());
+    }
 }

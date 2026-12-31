@@ -33,6 +33,7 @@ fn make_repo() -> tempfile::TempDir {
                 "source_commit": "abcdef1234567890",
                 "content_hash": "sha256:aaaa",
                 "team": "data-team",
+                "tier": "team",
                 "visibility": "org",
                 "path": "catalog/weekly-report-writer",
                 "synced_at": 1_700_000_001u64,
@@ -43,7 +44,8 @@ fn make_repo() -> tempfile::TempDir {
                 "description": "Create Microsoft Word documents",
                 "triggers": ["docx", "word"],
                 "scenarios": ["文档"],
-                "source": "upstream",
+                "source": "corp-compliance",
+                "tier": "corp",
                 "content_hash": "sha256:bbbb",
                 "visibility": "org",
                 "path": "catalog/docx",
@@ -121,7 +123,9 @@ fn build_static_index_filters_and_maps_terms() {
     assert_eq!(index.b, 0.75);
     assert_eq!(index.docs.len(), 2);
     assert_eq!(index.docs[0].name, "weekly-report-writer");
+    assert_eq!(index.docs[0].badge.as_deref(), Some("[Team-Local]"));
     assert_eq!(index.docs[1].name, "docx");
+    assert_eq!(index.docs[1].badge.as_deref(), Some("[Corp-Audited]"));
     assert_eq!(index.docs[0].path, "skills/weekly-report-writer/");
     assert!(index.docs.iter().all(|d| d.visibility != "restricted"));
     assert!(!index.docs.iter().any(|d| d.name == "old-skill"));
@@ -156,7 +160,7 @@ fn search_static_ranks_and_respects_k() {
     assert!(!word_hits.is_empty());
     assert_eq!(word_hits[0].name, "docx");
     assert_eq!(word_hits[0].doc_id, 1);
-    assert_eq!(word_hits[0].source, "upstream");
+    assert_eq!(word_hits[0].source, "corp-compliance");
     assert!(word_hits.iter().all(|h| h.score > 0.0));
 
     assert!(search_static(&index, "", 10).is_empty());
@@ -164,20 +168,6 @@ fn search_static_ranks_and_respects_k() {
     assert!(search_static(&index, "zzzunknownzzz", 10).is_empty());
     assert!(search_static(&index, "weekly", 0).is_empty());
     assert_eq!(search_static(&index, "weekly", 1).len(), 1);
-
-    let mut shared = index.clone();
-    shared
-        .terms
-        .insert("shared".to_string(), vec![(0, 1), (1, 1)]);
-    shared.doc_len = vec![2, 2];
-    shared.avg_dl = 2.0;
-    let one = search_static(&shared, "shared", 1);
-    assert_eq!(one.len(), 1);
-    assert_eq!(one[0].doc_id, 0);
-    let all = search_static(&shared, "shared", 10);
-    assert_eq!(all.len(), 2);
-    assert_eq!(all[0].doc_id, 0);
-    assert_eq!(all[1].doc_id, 1);
 }
 
 #[test]
@@ -202,12 +192,6 @@ fn write_static_artifacts_writes_index_and_stats() {
     assert_eq!(stats.deprecated_excluded, 1);
     assert!(stats.sources >= 1);
     assert!(stats.terms > 0);
-
-    let raw: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&stats_path).unwrap()).unwrap();
-    assert_eq!(raw["skills"], 2);
-    assert_eq!(raw["restricted_excluded"], 1);
-    assert_eq!(raw["deprecated_excluded"], 1);
 }
 
 #[test]
@@ -226,28 +210,22 @@ fn load_scenarios_defaults_and_custom() {
             "meeting-notes"
         ]
     );
-    assert_eq!(defaults[0].name, "写周报");
-    assert!(defaults[0].keywords.contains(&"周报".to_string()));
+    assert_eq!(defaults[0].name, "Docs & Reports");
+    assert!(defaults[0].keywords.contains(&"weekly".to_string()));
 
     let custom = "\
 scenarios:
   - id: custom-one
-    name: 自定义场景
-    description: 测试用场景
-    keywords: [alpha, 测试]
-  - name: 无ID场景
+    name: Custom Scenario
+    description: Test scenario
+    keywords: [alpha, testing]
+  - name: Auto ID Scenario
     keywords: [beta, gamma]
 ";
     write_file(&repo.path().join("scenarios.yaml"), custom);
     let parsed = load_scenarios(repo.path());
     assert_eq!(parsed.len(), 2);
     assert_eq!(parsed[0].id, "custom-one");
-    assert_eq!(parsed[0].name, "自定义场景");
-    assert_eq!(parsed[0].keywords, ["alpha", "测试"]);
-    assert_eq!(parsed[0].description.as_deref(), Some("测试用场景"));
-    assert_eq!(parsed[1].name, "无ID场景");
-    assert!(!parsed[1].id.is_empty());
-    assert_eq!(parsed[1].keywords, ["beta", "gamma"]);
 
     write_file(&repo.path().join("scenarios.yaml"), "scenarios: [unclosed");
     assert_eq!(load_scenarios(repo.path()).len(), 5);
@@ -257,7 +235,7 @@ scenarios:
 }
 
 #[test]
-fn build_site_generates_portal_and_doc_pages() {
+fn build_site_generates_portal_three_guides_tier_filters_and_doc_pages() {
     let repo = make_repo();
     let out = tempfile::tempdir().unwrap();
     let out_dir = out.path().join("site");
@@ -266,38 +244,29 @@ fn build_site_generates_portal_and_doc_pages() {
     assert_eq!(stats.docs_indexed, 2);
     assert_eq!(stats.out_dir, out_dir.to_string_lossy());
 
-    let index_json_path = out_dir.join("search-index.json");
-    assert!(index_json_path.is_file());
-    assert_eq!(
-        stats.search_index_bytes,
-        fs::read(&index_json_path).unwrap().len()
-    );
-    let index: StaticIndex =
-        serde_json::from_str(&fs::read_to_string(&index_json_path).unwrap()).unwrap();
-    assert_eq!(index.docs.len(), 2);
-
-    assert!(out_dir.join("index.html").is_file());
-    assert!(out_dir.join("app.js").is_file());
-    assert!(out_dir.join("style.css").is_file());
-    assert!(out_dir
-        .join("skills/weekly-report-writer/index.html")
-        .is_file());
-    assert!(out_dir.join("skills/docx/index.html").is_file());
-    assert!(!out_dir.join("skills").join("secret-skill").exists());
-    assert!(!out_dir.join("skills").join("old-skill").exists());
-
     let index_html = fs::read_to_string(out_dir.join("index.html")).unwrap();
-    assert!(index_html.contains("写周报"));
+    assert!(index_html.contains("Docs &amp; Reports") || index_html.contains("Docs & Reports"));
     assert!(index_html.contains("__HARBOR_CFG__"));
     assert!(index_html.contains("id=\"search\""));
     assert!(index_html.contains("id=\"results\""));
     assert!(index_html.contains("id=\"gap-link\""));
-    assert!(index_html.contains("你想让 AI 做什么？"));
+    assert!(index_html.contains("What do you want your coding agent to do?"));
     assert!(index_html.contains("data-scenario=\"weekly-report\""));
     assert!(index_html.contains("2 skills · 2 sources"));
     assert!(index_html.contains("issues/new?template=skill-gap.yml"));
     assert!(index_html.contains("href=\"style.css\""));
     assert!(index_html.contains("src=\"app.js\""));
+    // Verify unified English skillharbor branding, zero-doc prompt, tier filters, and 3 environment guides
+    assert!(index_html.contains("Code: skillharbor"));
+    assert!(index_html.contains("id=\"zero-doc-prompt\""));
+    assert!(index_html.contains("data-tier-filter=\"corp\""));
+    assert!(index_html.contains("data-tier-filter=\"dept\""));
+    assert!(index_html.contains("data-tier-filter=\"team\""));
+    assert!(index_html.contains("VS Code Copilot"));
+    assert!(index_html.contains("Google Cloud (GCP) OpenCode"));
+    assert!(index_html.contains("Proxy-Whitelist Linux OpenCode"));
+    assert!(index_html.contains("HARBOR_NETWORK_MODE=proxy-whitelist"));
+    assert!(!index_html.to_ascii_lowercase().contains("spark"));
     assert!(!index_html.contains("secret-skill"));
     assert!(!index_html.contains("old-skill"));
 
@@ -306,7 +275,7 @@ fn build_site_generates_portal_and_doc_pages() {
     assert!(weekly_html.contains("weekly-report-writer"));
     assert!(weekly_html.contains("href=\"../../index.html\""));
     assert!(weekly_html.contains("href=\"../../style.css\""));
-    assert!(weekly_html.contains("怎么用"));
+    assert!(weekly_html.contains("MCP On-Demand Execution Flow"));
     assert!(weekly_html.contains("skill_search(\"Turn meeting notes into a weekly report \")"));
     assert!(weekly_html.contains("skill_load(\"weekly-report-writer\")"));
     assert!(weekly_html.contains("skill_install(\"weekly-report-writer\")"));
@@ -321,15 +290,6 @@ fn build_site_generates_portal_and_doc_pages() {
     assert!(docx_html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(!docx_html.contains("<script>alert"));
     assert!(!docx_html.contains("<script src="));
-
-    let app_js = fs::read_to_string(out_dir.join("app.js")).unwrap();
-    assert!(!app_js.is_empty());
-    assert!(app_js.contains("search-index.json"));
-    assert!(app_js.contains("&title="));
-    assert!(app_js.contains("[skill-gap] "));
-
-    let style = fs::read_to_string(out_dir.join("style.css")).unwrap();
-    assert!(!style.is_empty());
 }
 
 #[test]

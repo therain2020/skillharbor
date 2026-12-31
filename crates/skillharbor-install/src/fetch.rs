@@ -208,10 +208,22 @@ fn find_skill_dirs(work_dir: &Path) -> Vec<PathBuf> {
 }
 
 fn build_client(timeout: Duration) -> Result<reqwest::blocking::Client, InstallError> {
-    reqwest::blocking::Client::builder()
+    let mut builder = reqwest::blocking::Client::builder()
         .user_agent("skillharbor")
         .timeout(timeout)
-        .connect_timeout(CONNECT_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT);
+    if let Some(ca_path) = skillharbor_core::github::active_ca_bundle() {
+        if let Ok(pem_bytes) = std::fs::read(&ca_path) {
+            if let Ok(certs) = reqwest::Certificate::from_pem_bundle(&pem_bytes) {
+                for cert in certs {
+                    builder = builder.add_root_certificate(cert);
+                }
+            } else if let Ok(cert) = reqwest::Certificate::from_pem(&pem_bytes) {
+                builder = builder.add_root_certificate(cert);
+            }
+        }
+    }
+    builder
         .build()
         .map_err(|e| InstallError::Http(format!("build HTTP client: {e}")))
 }
@@ -228,10 +240,12 @@ fn github_token() -> Option<String> {
 
 fn resolve_commit_sha(repo: &str, git_ref: &str) -> Option<String> {
     let client = build_client(API_TIMEOUT).ok()?;
-    let url = format!("https://api.github.com/repos/{repo}/commits/{git_ref}");
+    let api_base = skillharbor_core::github::github_api_base(None);
+    let url = format!("{api_base}/repos/{repo}/commits/{git_ref}");
     let mut req = client
         .get(&url)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+        .header(reqwest::header::ACCEPT, "application/vnd.github.sha")
+        .header(reqwest::header::ACCEPT_ENCODING, "identity");
     if let Some(token) = github_token() {
         req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
     }
@@ -239,8 +253,13 @@ fn resolve_commit_sha(repo: &str, git_ref: &str) -> Option<String> {
     if !resp.status().is_success() {
         return None;
     }
-    let body: serde_json::Value = resp.json().ok()?;
-    let sha = body.get("sha")?.as_str()?.trim();
+    let body = resp.text().ok()?;
+    let trimmed = body.trim();
+    if trimmed.len() >= 7 && trimmed.len() <= 64 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Some(trimmed.to_string());
+    }
+    let parsed: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let sha = parsed.get("sha")?.as_str()?.trim();
     if sha.len() < 7 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
@@ -249,9 +268,12 @@ fn resolve_commit_sha(repo: &str, git_ref: &str) -> Option<String> {
 
 fn download_tarball(repo: &str, git_ref: &str) -> Result<Vec<u8>, InstallError> {
     let client = build_client(DOWNLOAD_TIMEOUT)?;
-    let url = format!("https://codeload.github.com/{repo}/tar.gz/{git_ref}");
-    let mut resp = client
-        .get(&url)
+    let url = skillharbor_core::github::github_tarball_url(None, repo, git_ref);
+    let mut req = client.get(&url);
+    if let Some(token) = github_token() {
+        req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let mut resp = req
         .send()
         .map_err(|e| InstallError::Http(format!("GET {url}: {e}")))?;
     if !resp.status().is_success() {

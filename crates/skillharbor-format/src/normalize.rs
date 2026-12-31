@@ -289,6 +289,32 @@ pub(crate) fn parse_internal(markdown: &str) -> Result<Parsed, FormatError> {
         }
     }
 
+    let env_map = match map.get("environment") {
+        Some(Value::Mapping(m)) => Some(m),
+        _ => None,
+    };
+    let runtime = find_string(&map, &["runtime"])
+        .map(|(_, s)| s.trim().to_string())
+        .or_else(|| {
+            env_map.and_then(|m| find_string(m, &["runtime"]).map(|(_, s)| s.trim().to_string()))
+        });
+    let network = find_string(&map, &["network"])
+        .map(|(_, s)| s.trim().to_string())
+        .or_else(|| {
+            env_map.and_then(|m| find_string(m, &["network"]).map(|(_, s)| s.trim().to_string()))
+        });
+    let mut os = normalize_list_field(&map, "os", &[], &mut changes);
+    if os.is_empty() {
+        if let Some(m) = env_map {
+            os = normalize_list_field(m, "os", &[], &mut changes);
+        }
+    }
+    let environment = skillharbor_core::env::EnvironmentSpec {
+        runtime,
+        network,
+        os,
+    };
+
     let skill = CanonicalSkill {
         name,
         description,
@@ -298,6 +324,7 @@ pub(crate) fn parse_internal(markdown: &str) -> Result<Parsed, FormatError> {
         allowed_tools,
         scenarios,
         permissions,
+        environment,
         body: body.to_string(),
     };
     Ok(Parsed {
@@ -325,6 +352,15 @@ pub fn normalize_str(markdown: &str) -> Result<NormalizeResult, FormatError> {
     frontmatter.push_str(&format!("version: {}\n", quote(&skill.version)));
     if let Some(license) = &skill.license {
         frontmatter.push_str(&format!("license: {}\n", quote(license)));
+    }
+    if let Some(runtime) = &skill.environment.runtime {
+        frontmatter.push_str(&format!("runtime: {}\n", quote(runtime)));
+    }
+    if let Some(network) = &skill.environment.network {
+        frontmatter.push_str(&format!("network: {}\n", quote(network)));
+    }
+    if !skill.environment.os.is_empty() {
+        emit_list(&mut frontmatter, "os", "", &skill.environment.os);
     }
     emit_list(&mut frontmatter, "triggers", "", &skill.triggers);
     emit_list(&mut frontmatter, "allowed-tools", "", &skill.allowed_tools);

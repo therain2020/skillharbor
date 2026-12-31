@@ -1,7 +1,7 @@
 name: sync-catalog
 
-# Pull skills from every source listed in sources.yaml into catalog/.
-# Hourly scheduled sync plus manual / repository_dispatch triggers.
+# Pull skills from every allowlisted compliance source in sources.yaml into catalog/,
+# rebuild the static BM25 index and Pages site, and open a review PR on drift.
 on:
   schedule:
     - cron: "0 * * * *"
@@ -19,7 +19,7 @@ permissions:
   pull-requests: write
 
 env:
-  # Override with a repository variable to pin a specific harbor release.
+  # Override with a repository variable to pin an internal GHE release mirror.
   HARBOR_BIN_URL: "https://github.com/therain2020/skillharbor/releases/latest/download/harbor-linux-x64"
 
 jobs:
@@ -32,20 +32,38 @@ jobs:
           fetch-depth: 0
 
       - name: Install harbor
+        env:
+          HTTPS_PROXY: ${{ vars.HTTPS_PROXY }}
         run: |
           curl -fsSL "${HARBOR_BIN_URL}" -o /usr/local/bin/harbor
           chmod +x /usr/local/bin/harbor
           harbor --version
 
-      - name: Plan and apply sync
+      # Optional adapter hook for non-GitHub internal compliance platforms (REST API / GitLab / Artifact Registry).
+      # Uses Actions secrets so client machines still only need intranet GitHub credentials.
+      - name: Pull external internal compliance platforms (if configured)
+        if: hashFiles('scripts/pull-compliance-sources.sh') != ''
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: harbor sync --apply --pr-body sync-pr.md
+          COMPLIANCE_PLATFORM_TOKEN: ${{ secrets.COMPLIANCE_PLATFORM_TOKEN }}
+          HTTPS_PROXY: ${{ vars.HTTPS_PROXY }}
+        run: bash scripts/pull-compliance-sources.sh
 
-      # Drift mode: open a PR when the catalog changed instead of pushing to main.
+      - name: Plan, apply sync, and rebuild static index + Pages portal
+        env:
+          GITHUB_TOKEN: ${{ secrets.SYNC_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          HARBOR_GITHUB_HOST: ${{ vars.HARBOR_GITHUB_HOST }}
+          HARBOR_CA_BUNDLE: ${{ vars.HARBOR_CA_BUNDLE }}
+          HTTPS_PROXY: ${{ vars.HTTPS_PROXY }}
+        run: |
+          harbor sync --apply --pr-body sync-pr.md
+          harbor static-index
+          harbor build-site --out site
+
+      # Drift mode: open a PR when the catalog changed instead of pushing directly to main.
       - name: Open pull request when catalog changed
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.SYNC_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_HOST: ${{ vars.HARBOR_GITHUB_HOST }}
         run: |
           if git diff --quiet && git diff --cached --quiet && [ -z "$(git status --porcelain)" ]; then
             echo "No catalog changes"

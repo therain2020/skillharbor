@@ -2,6 +2,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::env::EnvironmentSpec;
 use crate::error::{Result, SkillharborError};
 
 pub const SKILL_FILE_NAME: &str = "SKILL.md";
@@ -33,6 +34,8 @@ pub struct SkillManifest {
     pub triggers: Vec<String>,
     #[serde(default)]
     pub permissions: Permissions,
+    #[serde(default, skip_serializing_if = "EnvironmentSpec::is_empty")]
+    pub environment: EnvironmentSpec,
     #[serde(skip)]
     pub body: String,
 }
@@ -78,6 +81,7 @@ impl SkillManifest {
         let allowed_tools = string_list(obj, "allowed-tools")?;
         let triggers = string_list(obj, "triggers")?;
         let permissions = parse_permissions(obj.get("permissions"))?;
+        let environment = parse_environment(obj)?;
 
         Ok(Self {
             name,
@@ -87,6 +91,7 @@ impl SkillManifest {
             allowed_tools,
             triggers,
             permissions,
+            environment,
             body: body.to_string(),
         })
     }
@@ -244,5 +249,26 @@ fn parse_permissions(value: Option<&serde_json::Value>) -> Result<Permissions> {
         .map_err(|_| {
             SkillharborError::Manifest("`permissions.fs` must be a list of strings".into())
         })?,
+    })
+}
+
+fn parse_environment(
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> Result<EnvironmentSpec> {
+    let env_obj = obj.get("environment").and_then(|v| v.as_object());
+    let runtime = opt_string(obj, "runtime")?
+        .or_else(|| env_obj.and_then(|m| opt_string(m, "runtime").ok().flatten()));
+    let network = opt_string(obj, "network")?
+        .or_else(|| env_obj.and_then(|m| opt_string(m, "network").ok().flatten()));
+    let mut os = string_list(obj, "os")?;
+    if os.is_empty() {
+        if let Some(m) = env_obj {
+            os = string_list(m, "os")?;
+        }
+    }
+    Ok(EnvironmentSpec {
+        runtime,
+        network,
+        os,
     })
 }

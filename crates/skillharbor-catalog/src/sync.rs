@@ -1290,13 +1290,17 @@ fn summarize_dir(dir: &Path, is_new: bool) -> Result<(usize, usize, String), Cat
 }
 
 fn auth_headers(token: Option<&str>) -> Result<reqwest::header::HeaderMap, CatalogError> {
-    use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT};
+    use reqwest::header::{
+        HeaderMap, HeaderValue, ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, USER_AGENT,
+    };
     let mut headers = HeaderMap::new();
     headers.insert(USER_AGENT, HeaderValue::from_static("skillharbor"));
     headers.insert(
         ACCEPT,
         HeaderValue::from_static("application/vnd.github+json"),
     );
+    // Prevent transparent proxies from double-decompressing gzip responses
+    headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
     if let Some(token) = token.filter(|t| !t.is_empty()) {
         let value = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|e| CatalogError::Http(format!("invalid token header: {e}")))?;
@@ -1306,10 +1310,46 @@ fn auth_headers(token: Option<&str>) -> Result<reqwest::header::HeaderMap, Catal
 }
 
 fn http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, CatalogError> {
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
+    let mut builder =
+        reqwest::blocking::Client::builder().timeout(Duration::from_secs(timeout_secs));
+    if let Some(ca_path) = skillharbor_core::github::active_ca_bundle() {
+        if let Ok(pem_bytes) = std::fs::read(&ca_path) {
+            if let Ok(certs) = reqwest::Certificate::from_pem_bundle(&pem_bytes) {
+                for cert in certs {
+                    builder = builder.add_root_certificate(cert);
+                }
+            } else if let Ok(cert) = reqwest::Certificate::from_pem(&pem_bytes) {
+                builder = builder.add_root_certificate(cert);
+            }
+        }
+    }
+    builder
         .build()
         .map_err(|e| CatalogError::Http(e.to_string()))
+}
+
+fn is_hex_sha(s: &str) -> bool {
+    (7..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn resolve_github_commit_via_git(location: &str, branch: &str) -> Option<String> {
+    let web_base = skillharbor_core::github::github_web_base(None);
+    let repo_url = format!("{web_base}/{location}.git");
+    let ref_spec = format!("refs/heads/{branch}");
+    let out = std::process::Command::new("git")
+        .args(["ls-remote", &repo_url, &ref_spec])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first_token = text.split_whitespace().next()?.trim();
+    if is_hex_sha(first_token) {
+        Some(first_token.to_string())
+    } else {
+        None
+    }
 }
 
 fn resolve_github_commit(
@@ -1317,66 +1357,124 @@ fn resolve_github_commit(
     branch: &str,
     token: Option<&str>,
 ) -> Result<String, CatalogError> {
-    let url = format!("https://api.github.com/repos/{location}/commits/{branch}");
-    let resp = http_client(10)?
-        .get(&url)
-        .headers(auth_headers(token)?)
-        .send()
-        .map_err(|e| CatalogError::Http(format!("github api {location}@{branch}: {e}")))?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(CatalogError::Http(format!(
-            "github api {location}@{branch}: HTTP {status}"
-        )));
+    let api_base = skillharbor_core::github::github_api_base(None);
+    let url = format!("{api_base}/repos/{location}/commits/{branch}");
+    let mut headers = auth_headers(token)?;
+    // Request 40-byte plain-text SHA instead of multi-MB commit diff JSON
+    headers.insert(
+        reqwest::header::ACCEPT,
+        reqwest::header::HeaderValue::from_static("application/vnd.github.sha"),
+    );
+
+    let api_attempt: Result<String, CatalogError> = (|| {
+        let resp = http_client(30)?
+            .get(&url)
+            .headers(headers)
+            .send()
+            .map_err(|e| CatalogError::Http(format!("github api {location}@{branch}: {e}")))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(CatalogError::Http(format!(
+                "github api {location}@{branch}: HTTP {status}"
+            )));
+        }
+        let body = resp
+            .text()
+            .map_err(|e| CatalogError::Http(format!("github api {location}@{branch}: {e}")))?;
+        let trimmed = body.trim();
+        if is_hex_sha(trimmed) {
+            return Ok(trimmed.to_string());
+        }
+        let value: serde_json::Value = serde_json::from_str(trimmed)
+            .map_err(|e| CatalogError::Http(format!("github api {location}@{branch}: {e}")))?;
+        value
+            .get("sha")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| is_hex_sha(s))
+            .map(str::to_string)
+            .ok_or_else(|| CatalogError::Http(format!("github api {location}@{branch}: missing sha")))
+    })();
+
+    match api_attempt {
+        Ok(sha) => Ok(sha),
+        Err(api_err) => resolve_github_commit_via_git(location, branch).ok_or(api_err),
     }
-    let value: serde_json::Value = resp
-        .json()
-        .map_err(|e| CatalogError::Http(format!("github api {location}@{branch}: {e}")))?;
-    value
-        .get("sha")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .ok_or_else(|| CatalogError::Http(format!("github api {location}@{branch}: missing sha")))
+}
+
+fn clone_via_git_fallback(
+    location: &str,
+    branch: &str,
+    dest: &Path,
+) -> Option<PathBuf> {
+    let web_base = skillharbor_core::github::github_web_base(None);
+    let repo_url = format!("{web_base}/{location}.git");
+    let clone_dir = dest.join("git-checkout");
+    let status = std::process::Command::new("git")
+        .args([
+            "clone",
+            "--depth",
+            "1",
+            "--branch",
+            branch,
+            &repo_url,
+            &clone_dir.to_string_lossy(),
+        ])
+        .status()
+        .ok()?;
+    if status.success() && clone_dir.is_dir() {
+        Some(clone_dir)
+    } else {
+        None
+    }
 }
 
 fn download_tarball(
     location: &str,
     reference: &str,
+    branch: &str,
     token: Option<&str>,
     dest: &Path,
 ) -> Result<PathBuf, CatalogError> {
-    let url = format!("https://codeload.github.com/{location}/tar.gz/{reference}");
-    let resp = http_client(60)?
-        .get(&url)
-        .headers(auth_headers(token)?)
-        .send()
-        .map_err(|e| CatalogError::Http(format!("download {location}@{reference}: {e}")))?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(CatalogError::Http(format!(
-            "download {location}@{reference}: HTTP {status}"
-        )));
-    }
-    let bytes = resp
-        .bytes()
-        .map_err(|e| CatalogError::Http(format!("download {location}@{reference}: {e}")))?;
-    let decoder = flate2::read::GzDecoder::new(bytes.as_ref());
-    let mut archive = tar::Archive::new(decoder);
-    archive.unpack(dest).map_err(|e| {
-        CatalogError::Invalid(format!("extract tarball {location}@{reference}: {e}"))
-    })?;
-
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(dest)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            dirs.push(entry.path());
+    let url = skillharbor_core::github::github_tarball_url(None, location, reference);
+    let http_attempt: Result<PathBuf, CatalogError> = (|| {
+        let resp = http_client(180)?
+            .get(&url)
+            .headers(auth_headers(token)?)
+            .send()
+            .map_err(|e| CatalogError::Http(format!("download {location}@{reference}: {e}")))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(CatalogError::Http(format!(
+                "download {location}@{reference}: HTTP {status}"
+            )));
         }
+        let bytes = resp
+            .bytes()
+            .map_err(|e| CatalogError::Http(format!("download {location}@{reference}: {e}")))?;
+        let decoder = flate2::read::GzDecoder::new(bytes.as_ref());
+        let mut archive = tar::Archive::new(decoder);
+        archive.unpack(dest).map_err(|e| {
+            CatalogError::Invalid(format!("extract tarball {location}@{reference}: {e}"))
+        })?;
+
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for entry in std::fs::read_dir(dest)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                dirs.push(entry.path());
+            }
+        }
+        dirs.sort();
+        dirs.into_iter().next().ok_or_else(|| {
+            CatalogError::Invalid(format!("empty tarball for {location}@{reference}"))
+        })
+    })();
+
+    match http_attempt {
+        Ok(dir) => Ok(dir),
+        Err(err) => clone_via_git_fallback(location, branch, dest).ok_or(err),
     }
-    dirs.sort();
-    dirs.into_iter()
-        .next()
-        .ok_or_else(|| CatalogError::Invalid(format!("empty tarball for {location}@{reference}")))
 }
 
 fn prepare_github(
@@ -1389,7 +1487,7 @@ fn prepare_github(
         None => resolve_github_commit(&src.location, &src.branch, token)?,
     };
     let tmp = tempfile::tempdir()?;
-    let extracted = download_tarball(&src.location, &commit, token, tmp.path())?;
+    let extracted = download_tarball(&src.location, &commit, &src.branch, token, tmp.path())?;
     let root = match &src.subpath {
         Some(sub) if !sub.is_empty() => extracted.join(sub),
         _ => extracted,
@@ -1443,6 +1541,7 @@ fn build_meta(
         triggers: skill.triggers.clone(),
         scenarios: skill.scenarios.clone(),
         team: src.team.clone(),
+        tier: src.tier.clone(),
         visibility: Some(src.visibility.clone()),
         synced_at: Some(now),
     }
@@ -1508,6 +1607,7 @@ fn build_pointer(
         source_commit,
         content_hash: skill.content_hash.clone(),
         team: src.team.clone(),
+        tier: src.tier.clone(),
         visibility: "restricted".to_string(),
         pointer: true,
     }
@@ -1625,6 +1725,20 @@ fn rebuild_manifest(
                 .filter(|v| !v.trim().is_empty())
                 .unwrap_or_else(crate::catalog::default_visibility);
             let synced_at = meta.synced_at.filter(|t| *t != 0).unwrap_or(now);
+            let environment = skillharbor_core::manifest::SkillManifest::from_path(&dir)
+                .map(|m| m.environment)
+                .unwrap_or_default();
+            let configured_tier = cfg
+                .sources
+                .iter()
+                .find(|s| s.name == source)
+                .and_then(|s| s.tier.as_deref())
+                .or(meta.tier.as_deref());
+            let tier = Some(crate::catalog::infer_tier(
+                &source,
+                meta.team.as_deref(),
+                configured_tier,
+            ));
             entries.push(CatalogEntry {
                 name: dir_name.clone(),
                 description: meta.description.clone().unwrap_or_default(),
@@ -1638,10 +1752,14 @@ fn rebuild_manifest(
                 source_commit: meta.source_commit.clone(),
                 content_hash: meta.content_hash.clone().unwrap_or_default(),
                 team: meta.team.clone(),
+                tier,
                 visibility,
+                environment,
                 path: format!("catalog/{dir_name}"),
                 synced_at,
                 deprecated: false,
+                revoked: false,
+                revoked_reason: None,
             });
         }
     }
@@ -1679,6 +1797,17 @@ fn rebuild_manifest(
                     v.to_ascii_lowercase()
                 }
             };
+            let configured_tier = cfg
+                .sources
+                .iter()
+                .find(|s| s.name == pointer.source)
+                .and_then(|s| s.tier.as_deref())
+                .or(pointer.tier.as_deref());
+            let tier = Some(crate::catalog::infer_tier(
+                &pointer.source,
+                pointer.team.as_deref(),
+                configured_tier,
+            ));
             entries.push(CatalogEntry {
                 name: pointer.name.clone(),
                 description: pointer.description.clone(),
@@ -1692,11 +1821,25 @@ fn rebuild_manifest(
                 source_commit: pointer.source_commit.clone(),
                 content_hash: pointer.content_hash.clone(),
                 team: pointer.team.clone(),
+                tier,
                 visibility,
+                environment: skillharbor_core::env::EnvironmentSpec::default(),
                 path: format!("{RESTRICTED_DIR}/{file_name}"),
                 synced_at: now,
                 deprecated: false,
+                revoked: false,
+                revoked_reason: None,
             });
+        }
+    }
+    if let Ok(revoked_file) = crate::catalog::load_revoked(repo_root) {
+        for rev in revoked_file.revoked {
+            for entry in &mut entries {
+                if entry.name == rev.name {
+                    entry.revoked = true;
+                    entry.revoked_reason = rev.reason.clone();
+                }
+            }
         }
     }
     entries.sort_by(|a, b| a.name.cmp(&b.name));

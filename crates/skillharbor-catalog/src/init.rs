@@ -8,23 +8,38 @@ const ISSUE_TEMPLATE: &str = include_str!("../templates/skill-gap.yml");
 
 const SOURCES_TEMPLATE: &str = "\
 # skillharbor central catalog sources.
-# Add sources with `harbor source add ...` or edit this file directly.
+# Add vetted internal compliance sources with `harbor source add ...` or edit this file directly.
+# Tiers:
+#   - corp: company-wide compliance platform ([Corp-Audited], universal & strictly vetted)
+#   - dept: department / BU compliance platform ([Dept-Audited], domain-specific)
+#   - team: team repository ([Team-Local], closest to day-to-day workflows)
 sources: []
-# Example dir source:
+# Example company-wide compliance platform source:
+#   - name: corp-compliance
+#     kind: github
+#     location: org/corp-audited-skills
+#     branch: main
+#     subpath: skills
+#     tier: corp
+#     visibility: org
+#     on_change: pr
+# Example department compliance source:
+#   - name: dept-platform
+#     kind: github
+#     location: org/dept-audited-skills
+#     branch: main
+#     subpath: skills
+#     tier: dept
+#     visibility: org
+#     team: dept-platform
+#     on_change: pr
+# Example team practical source (or dir exported by scripts/pull-compliance-sources.sh):
 #   - name: team-a
 #     kind: dir
 #     location: /repos/team-a-skills
+#     tier: team
 #     visibility: org
 #     team: team-a
-#     on_change: pr
-# Example github source:
-#   - name: team-b
-#     kind: github
-#     location: org/team-b-skills
-#     branch: main
-#     subpath: skills
-#     visibility: org
-#     team: team-b
 #     on_change: commit
 ";
 
@@ -39,21 +54,26 @@ recommend: {}
 
 const SCENARIOS_TEMPLATE: &str = "\
 scenarios:
-  - name: 写周报
-    description: 汇总本周工作进展并生成周报
-    keywords: [周报, 周总结, weekly, 汇报]
-  - name: 做PPT
-    description: 根据要点快速生成演示文稿
-    keywords: [ppt, 幻灯片, slides, 演示]
-  - name: 查数据
-    description: 查询数据指标、生成 SQL 并分析结果
-    keywords: [数据, sql, 指标, 查询, 报表]
-  - name: 代码评审
-    description: 评审代码改动并给出风险与改进建议
-    keywords: [评审, review, pr, 代码, code review]
-  - name: 会议纪要
-    description: 将会议记录整理为结构化纪要与待办
-    keywords: [会议, 纪要, minutes, 待办]
+  - id: weekly-report
+    name: Docs & Reports
+    description: Draft status reports, technical specs, and Word/PDF documents
+    keywords: [weekly, report, doc, docx, pdf, summary]
+  - id: slides
+    name: Slides & Design
+    description: Build slide decks, UI layouts, and frontend interfaces
+    keywords: [ppt, pptx, slides, presentation, design, frontend]
+  - id: data
+    name: Data & Spreadsheets
+    description: Analyze metrics, audit SQL queries, and process spreadsheets
+    keywords: [data, sql, xlsx, spreadsheet, analytics, metrics]
+  - id: code-review
+    name: Code Review & Debug
+    description: Audit security baselines, systematically debug, and enforce TDD
+    keywords: [review, debug, debugging, test, tdd, security, react]
+  - id: meeting-notes
+    name: Planning & MCP
+    description: Structure engineering plans, meeting notes, and MCP servers
+    keywords: [plan, notes, minutes, mcp, brainstorming, workflow]
 ";
 
 const README_TEMPLATE: &str = "\
@@ -61,8 +81,9 @@ const README_TEMPLATE: &str = "\
 
 This is a skillharbor central catalog — do not edit catalog/ by hand.
 
-- Add skill sources in `sources.yaml` (`harbor source add`).
+- Add vetted compliance skill sources in `sources.yaml` (`harbor source add --tier corp|dept|team`).
 - Run `harbor sync` to plan, `harbor sync --apply` to update `catalog/`.
+- Run `harbor static-index` and `harbor build-site --out site` to refresh search & Pages portal.
 - Conflict recommendations live in `overrides.yaml`.
 - Scenario cards for newcomers live in `scenarios.yaml`.
 ";

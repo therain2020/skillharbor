@@ -1,31 +1,31 @@
-name: Skill gap
-description: 提交一个缺失的 skill 需求，帮助补齐目录
+name: Skill Gap Request
+description: Request a missing Agent Skill capability for the central skillharbor catalog
 title: "[skill-gap] "
 labels: ["skill-gap"]
 body:
   - type: markdown
     attributes:
       value: |
-        填写下面几项，维护者会评估是否把对应 skill 加入中央目录。
+        Submit a missing workflow capability so maintainers can evaluate and onboard a vetted skill into the central catalog.
   - type: textarea
     id: goal
     attributes:
-      label: 你想让 AI 做什么
-      placeholder: 例如：把会议录音整理成纪要，并自动提取待办事项
+      label: What do you want your coding agent to accomplish?
+      placeholder: "e.g., Audit BigQuery / warehouse SQL queries for partition pruning and PII masking"
     validations:
       required: true
   - type: input
     id: current
     attributes:
-      label: 现在用了哪个 skill
-      placeholder: 没有 / 现有 skill 名称
+      label: Current workaround or existing skill
+      placeholder: "None / existing skill name"
   - type: input
     id: origin
     attributes:
-      label: 来源或团队
-      placeholder: 例如：数据分析团队 / 上游开源仓库
+      label: Candidate upstream repository or owning team
+      placeholder: "e.g., Data Platform team / anthropics/skills"
   - type: textarea
     id: expectation
     attributes:
-      label: 期望
-      placeholder: 期望的输出格式、触发方式、示例输入
+      label: Expected behavior & output format
+      placeholder: "Trigger keywords, required runtime/network constraints, and expected deliverable structure"

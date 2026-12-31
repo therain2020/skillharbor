@@ -1,4 +1,6 @@
+pub mod env;
 pub mod error;
+pub mod github;
 pub mod hash;
 pub mod lock;
 pub mod manifest;

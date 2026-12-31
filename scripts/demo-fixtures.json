@@ -1,0 +1,53 @@
+{
+  "upstream_skills": [
+    {
+      "rel_path": "corp-sec/corp-code-review/SKILL.md",
+      "content": "---\nname: corp-code-review\ndescription: Enterprise-wide security code review baseline checking hardcoded secrets, SQL injection, authz bypass, and PII logging\nversion: \"1.2.0\"\nlicense: MIT\nruntime: prompt-only\nnetwork: offline\ntriggers:\n  - code review\n  - security baseline\n  - pr audit\nscenarios:\n  - Code Review & Debug\n---\n# Enterprise Security Code Review Baseline ([Corp-Audited])\n\nInspect every changed file against these four mandatory guardrails and output a `Severity | File:Line | Remediation` table:\n1. Zero hardcoded tokens, API keys, private keys, or database connection strings.\n2. All untrusted inputs reaching SQL, shell, or file paths must be parameterized or allowlist-validated.\n3. Multi-tenant and administrative endpoints must explicitly verify caller authorization context.\n4. Logs and exception traces must never emit raw phone numbers, government IDs, or session credentials.\n"
+    },
+    {
+      "rel_path": "corp-sec/corp-weekly-report/SKILL.md",
+      "content": "---\nname: corp-weekly-report\ndescription: Executive cross-functional weekly status report template aligned to OKR milestones and cross-team risks\nversion: \"1.0.0\"\nlicense: MIT\nruntime: prompt-only\nnetwork: offline\ntriggers:\n  - weekly report\n  - executive summary\n  - status update\nscenarios:\n  - Docs & Reports\n---\n# Enterprise Executive Weekly Status ([Corp-Audited])\n\nStructure the update into three concise executive sections (max 3 bullets each, omitting low-level commit hashes): [1] Key Milestone Progress, [2] Cross-Org Dependencies & Risks, [3] Next Week Commitments.\n"
+    },
+    {
+      "rel_path": "corp-sec/corp-cve-live-feed/SKILL.md",
+      "content": "---\nname: corp-cve-live-feed\ndescription: Query live public NVD internet CVE feeds and correlate advisories against dependency manifests\nversion: \"1.0.0\"\nlicense: MIT\nruntime: prompt-only\nnetwork: internet\ntriggers:\n  - live cve\n  - vulnerability feed\nscenarios:\n  - Code Review & Debug\n---\n# Live Public NVD CVE Feed Scanner\n\nRequires direct public internet connectivity to query external NVD REST endpoints.\n"
+    },
+    {
+      "rel_path": "data-dept/dept-sql-audit/SKILL.md",
+      "content": "---\nname: dept-sql-audit\ndescription: Data Platform warehouse SQL performance and PII masking audit covering partition pruning and join skew\nversion: \"1.1.0\"\nlicense: MIT\nruntime: prompt-only\nnetwork: offline\ntriggers:\n  - sql\n  - warehouse\n  - query audit\nscenarios:\n  - Data & Spreadsheets\n  - Code Review & Debug\n---\n# Data Platform SQL Audit Standard ([Dept-Audited])\n\n1. Verify every fact-table query filters on `dt` partition keys; reject full-table scans.\n2. Flag nullable or high-cardinality skewed `JOIN` keys and recommend salting or broadcast joins.\n3. Enforce department masking macros on any projected user identifier columns.\n"
+    },
+    {
+      "rel_path": "team-alpha/team-weekly-report/SKILL.md",
+      "content": "---\nname: team-weekly-report\ndescription: Alpha Engineering sprint weekly report generator summarizing shipped PRs, production reliability fixes, and next sprint goals\nversion: \"2.0.0\"\nlicense: MIT\nruntime: prompt-only\nnetwork: offline\ntriggers:\n  - weekly report\n  - sprint summary\n  - commits\nscenarios:\n  - Docs & Reports\n---\n# Alpha Team Practical Engineering Weekly Report ([Team-Local])\n\nSynthesize recent Git commits or user notes into our team standup format:\n- **1. Shipped Deliverables** (module name, PR summary, and measurable impact)\n- **2. Reliability & Tech Debt** (latency wins, alert reductions, test coverage)\n- **3. Blockers & Next Sprint Plan** (concrete owners and target dates)\n"
+    },
+    {
+      "rel_path": "team-alpha/team-log-diagnose/SKILL.md",
+      "content": "---\nname: team-log-diagnose\ndescription: Gateway p99 slow-request log analyzer bundled with helper script scripts/parse_slow_log.py\nversion: \"1.0.0\"\nlicense: MIT\nruntime: prompt-only\nnetwork: offline\ntriggers:\n  - slow log\n  - log diagnose\n  - latency\nscenarios:\n  - Data & Spreadsheets\n---\n# Team Gateway Slow-Log Analyzer ([Team-Local])\n\nInstall on disk and run `scripts/parse_slow_log.py` to extract p99 latency hotspots before recommending remediations.\n"
+    },
+    {
+      "rel_path": "team-alpha/team-log-diagnose/scripts/parse_slow_log.py",
+      "content": "#!/usr/bin/env python3\nprint('Top slow endpoint: POST /api/v1/order/checkout (p99=1420ms)')\n"
+    }
+  ],
+  "wild_skills": [
+    "legacy-k8s-debug",
+    "legacy-react-style",
+    "legacy-git-commit",
+    "legacy-proto-gen",
+    "legacy-mock-api"
+  ],
+  "queries": {
+    "weekly": "weekly report sprint summary",
+    "review": "security code review baseline",
+    "k8s": "k8s",
+    "gap_query": "Convert Figma specs directly into internal design-system components",
+    "gap_reason": "No Figma codegen skill in central catalog yet"
+  },
+  "sample_prompts": [
+    "1. [Bootstrap Greeting] Hi! Introduce how skillharbor works and what the compliance badges mean.",
+    "2. [Zero-Disk Prompt Execution] Summarize our auth gateway refactor and Redis pool timeout fix into a weekly report.",
+    "3. [Strict Enterprise Compliance Lock] Use only [Corp-Audited] skills to review: let sql = format!(\"SELECT * FROM users WHERE phone = '{}'\", phone); log::info!(\"phone={}\", phone);",
+    "4. [Recall Slimmed Legacy Skill] Find my adopted local k8s debugging skill and show its CrashLoopBackOff checklist.",
+    "5. [Automated Capability Gap Report] Find a skill that converts Figma frames into internal proto schemas."
+  ]
+}

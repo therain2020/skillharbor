@@ -838,6 +838,7 @@ fn sample_meta() -> SkillMeta {
         triggers: vec!["t1".to_string()],
         scenarios: vec!["s1".to_string()],
         team: Some("platform".to_string()),
+        tier: Some("corp".to_string()),
         visibility: Some("org".to_string()),
         synced_at: Some(1_700_000_000),
     }
@@ -916,6 +917,7 @@ fn ensure_meta_preserves_existing_fields() {
         triggers: vec![],
         scenarios: vec![],
         team: Some("platform".to_string()),
+        tier: Some("dept".to_string()),
         visibility: Some("org".to_string()),
         synced_at: Some(1_700_000_000),
     };
@@ -935,4 +937,24 @@ fn ensure_meta_preserves_existing_fields() {
     assert!(hash.starts_with("sha256:"));
     assert_ne!(hash, "sha256:stale");
     assert_eq!(read_meta(&dir).unwrap().unwrap(), meta);
+}
+
+#[test]
+fn normalize_preserves_environment_runtime_network_and_os() {
+    let md = doc(
+        &format!(
+            "name: live-cve\ndescription: {LONG_DESC}\nversion: \"1.0.0\"\nlicense: MIT\nruntime: python3\nnetwork: internet\nos:\n  - linux\n  - windows\ntriggers:\n  - cve"
+        ),
+        "\n# Live CVE\n\nNeeds internet access.\n",
+    );
+    let (res, skill) = normalize_and_parse(&md);
+    assert_eq!(skill.environment.runtime.as_deref(), Some("python3"));
+    assert_eq!(skill.environment.network.as_deref(), Some("internet"));
+    assert_eq!(skill.environment.os, vec!["linux", "windows"]);
+
+    let reparsed =
+        skillharbor_core::manifest::SkillManifest::parse_str(&res.markdown).unwrap();
+    assert_eq!(reparsed.environment.runtime.as_deref(), Some("python3"));
+    assert_eq!(reparsed.environment.network.as_deref(), Some("internet"));
+    assert_eq!(reparsed.environment.os, vec!["linux", "windows"]);
 }

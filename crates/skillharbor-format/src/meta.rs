@@ -114,6 +114,7 @@ pub fn ensure_meta(dir: &Path) -> Result<SkillMeta, FormatError> {
         triggers,
         scenarios,
         team: existing.as_ref().and_then(|m| m.team.clone()),
+        tier: existing.as_ref().and_then(|m| m.tier.clone()),
         visibility: existing.as_ref().and_then(|m| m.visibility.clone()),
         synced_at: existing.as_ref().and_then(|m| m.synced_at),
     };

@@ -147,3 +147,71 @@ fn redacts_common_secret_shapes() {
         .contains("[REDACTED:github-token]"));
     assert_eq!(r["n"], 1);
 }
+
+#[test]
+fn resolves_ghe_hosts_and_tarball_urls() {
+    use skillharbor_core::github::{github_api_base, github_raw_base, github_tarball_url};
+
+    assert_eq!(github_api_base(Some("github.com")), "https://api.github.com");
+    assert_eq!(
+        github_api_base(Some("github.internal.corp")),
+        "https://github.internal.corp/api/v3"
+    );
+    assert_eq!(
+        github_raw_base(Some("github.internal.corp")),
+        "https://github.internal.corp/raw"
+    );
+    assert_eq!(
+        github_tarball_url(Some("github.internal.corp"), "org/skills", "main"),
+        "https://github.internal.corp/api/v3/repos/org/skills/tarball/main"
+    );
+}
+
+#[test]
+fn checks_environment_compatibility_for_proxy_linux() {
+    use skillharbor_core::env::{check_compatibility, EnvironmentSpec, HostEnvironment};
+
+    let host = HostEnvironment {
+        os: "linux".into(),
+        has_python3: false,
+        has_node: false,
+        network_mode: "proxy-whitelist".into(),
+        proxy: Some("HTTPS_PROXY=http://proxy.corp:8080".into()),
+    };
+
+    let ok_spec = EnvironmentSpec {
+        runtime: Some("prompt-only".into()),
+        network: Some("offline".into()),
+        os: vec!["linux".into(), "windows".into()],
+    };
+    assert!(check_compatibility(&ok_spec, &host).compatible);
+
+    let bad_spec = EnvironmentSpec {
+        runtime: Some("python3".into()),
+        network: Some("internet".into()),
+        os: vec!["macos".into()],
+    };
+    let report = check_compatibility(&bad_spec, &host);
+    assert!(!report.compatible);
+    assert_eq!(report.blockers.len(), 3);
+}
+
+#[test]
+fn supports_copilot_opencode_and_every_agent_adapters() {
+    use skillharbor_core::paths::{skill_target_dirs, Agent};
+
+    let root = std::path::Path::new("/tmp/proj");
+    assert_eq!(Agent::parse("copilot"), Some(Agent::Copilot));
+    assert_eq!(Agent::parse("opencode"), Some(Agent::OpenCode));
+    assert_eq!(Agent::parse("every"), Some(Agent::Every));
+    assert_eq!(Agent::parse("skillharbor"), Some(Agent::Every));
+    assert_eq!(
+        skill_target_dirs(root, Agent::Copilot),
+        vec![root.join(".github").join("skills")]
+    );
+    assert_eq!(
+        skill_target_dirs(root, Agent::OpenCode),
+        vec![root.join(".opencode").join("skills")]
+    );
+    assert_eq!(skill_target_dirs(root, Agent::Every).len(), 4);
+}

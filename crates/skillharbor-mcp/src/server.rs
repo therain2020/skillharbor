@@ -13,6 +13,8 @@ use crate::{ops, ServerConfig};
 struct SearchArgs {
     query: String,
     k: Option<u32>,
+    /// Optional governance tier filter: `corp` | `dept` | `team` | `local`
+    tier: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -24,6 +26,7 @@ struct LoadArgs {
 struct InstallArgs {
     name: String,
     scope: Option<String>,
+    /// Target agent adapter: `copilot` | `opencode` | `claude` | `codex` | `every` | `all`
     agent: Option<String>,
 }
 
@@ -54,20 +57,23 @@ fn tool_result(res: Result<serde_json::Value, String>) -> Result<CallToolResult,
 #[tool_router]
 impl HarborServer {
     #[tool(
-        description = "Search catalog skills by static BM25 over metadata (budgeted, metadata only)"
+        description = "Search central and adopted local skills by static BM25 over metadata (300-token hard budget, returns [Corp-Audited]/[Dept-Audited]/[Team-Local]/[Local-Adopted] badges)"
     )]
     async fn skill_search(
         &self,
         Parameters(args): Parameters<SearchArgs>,
     ) -> Result<CallToolResult, McpError> {
-        tool_result(ops::op_search(
+        tool_result(ops::op_search_with_tier(
             &self.cfg,
             &args.query,
             args.k.unwrap_or(5) as usize,
+            args.tier.as_deref(),
         ))
     }
 
-    #[tool(description = "Load a catalog skill's metadata and SKILL.md content on demand")]
+    #[tool(
+        description = "Load a skill's SKILL.md body on demand. Check `recommended_action`: execute prompt-only skills directly without installing to avoid host directory context bloat"
+    )]
     async fn skill_load(
         &self,
         Parameters(args): Parameters<LoadArgs>,
@@ -75,7 +81,9 @@ impl HarborServer {
         tool_result(ops::op_load(&self.cfg, &args.name))
     }
 
-    #[tool(description = "Install a catalog skill into agent skill directories")]
+    #[tool(
+        description = "Install a skill into host agent directories (.github/skills, .opencode/skills, .claude/skills, .agents/skills) when bundled scripts are required or the user requests persistent install"
+    )]
     async fn skill_install(
         &self,
         Parameters(args): Parameters<InstallArgs>,
@@ -88,12 +96,14 @@ impl HarborServer {
         ))
     }
 
-    #[tool(description = "List skills installed in the project lockfile")]
+    #[tool(
+        description = "List resident installed skills, adopted zero-context local skills, and host context bloat warnings"
+    )]
     async fn skill_list(&self) -> Result<CallToolResult, McpError> {
         tool_result(ops::op_list(&self.cfg))
     }
 
-    #[tool(description = "Report a missing skill gap for the harbor maintainers")]
+    #[tool(description = "Report a missing skill gap for the skillharbor maintainers")]
     async fn skill_report_gap(
         &self,
         Parameters(args): Parameters<ReportGapArgs>,
@@ -108,8 +118,8 @@ impl HarborServer {
 
 #[tool_handler(
     name = "skillharbor",
-    version = "0.0.10",
-    instructions = "Intranet skill harbor: search metadata, load on demand, install, list, report gaps. Never dump more than needed."
+    version = "1.0.0",
+    instructions = "Enterprise intranet skillharbor: search metadata first (<=300 tokens), show trust badges ([Corp-Audited]/[Dept-Audited]/[Team-Local]), load only 1 matched skill body, execute prompt-only skills directly without installing to prevent host context bloat, and report gaps cleanly."
 )]
 impl ServerHandler for HarborServer {}
 

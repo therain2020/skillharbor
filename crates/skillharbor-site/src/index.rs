@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use skillharbor_catalog::catalog::{load_manifest, CatalogEntry, INDEX_DIR};
+use skillharbor_catalog::catalog::{infer_tier, load_manifest, tier_badge, CatalogEntry, INDEX_DIR};
+use skillharbor_core::env::EnvironmentSpec;
 use skillharbor_core::now_unix;
 
 use crate::tokenize::tokenize;
@@ -34,7 +35,13 @@ pub struct StaticDoc {
     pub source_commit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
     pub visibility: String,
+    #[serde(default, skip_serializing_if = "EnvironmentSpec::is_empty")]
+    pub environment: EnvironmentSpec,
     pub content_hash: String,
     pub path: String,
 }
@@ -59,6 +66,10 @@ pub struct StaticHit {
     pub score: f64,
     pub source: String,
     pub scenarios: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -72,7 +83,9 @@ pub struct StaticStats {
 }
 
 pub(crate) fn is_indexed(entry: &CatalogEntry) -> bool {
-    !entry.deprecated && !entry.visibility.trim().eq_ignore_ascii_case("restricted")
+    !entry.deprecated
+        && !entry.revoked
+        && !entry.visibility.trim().eq_ignore_ascii_case("restricted")
 }
 
 fn document_text(entry: &CatalogEntry) -> String {
@@ -105,6 +118,8 @@ pub(crate) fn build_index_from_entries(
         for (token, count) in tf {
             terms.entry(token).or_default().push((id, count));
         }
+        let tier = infer_tier(&entry.source, entry.team.as_deref(), entry.tier.as_deref());
+        let badge = tier_badge(&tier).to_string();
         docs.push(StaticDoc {
             id,
             name: entry.name.clone(),
@@ -116,7 +131,10 @@ pub(crate) fn build_index_from_entries(
             source_repo: entry.source_repo.clone(),
             source_commit: entry.source_commit.clone(),
             team: entry.team.clone(),
+            tier: Some(tier),
+            badge: Some(badge),
             visibility: entry.visibility.clone(),
+            environment: entry.environment.clone(),
             content_hash: entry.content_hash.clone(),
             path: format!("skills/{}/", entry.name),
         });
@@ -203,6 +221,8 @@ pub fn search_static(index: &StaticIndex, query: &str, k: usize) -> Vec<StaticHi
                 score,
                 source: doc.source.clone(),
                 scenarios: doc.scenarios.clone(),
+                tier: doc.tier.clone(),
+                badge: doc.badge.clone(),
             }
         })
         .collect()

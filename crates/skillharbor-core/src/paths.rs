@@ -4,15 +4,21 @@ use std::path::{Path, PathBuf};
 pub enum Agent {
     Claude,
     Codex,
+    Copilot,
+    OpenCode,
     All,
+    Every,
 }
 
 impl Agent {
     pub fn parse(s: &str) -> Option<Self> {
-        match s.to_ascii_lowercase().as_str() {
+        match s.trim().to_ascii_lowercase().as_str() {
             "claude" | "claude-code" => Some(Self::Claude),
-            "codex" | "agents" | "cursor" | "copilot" => Some(Self::Codex),
+            "codex" | "agents" | "cursor" => Some(Self::Codex),
+            "copilot" | "vscode-copilot" | "github-copilot" => Some(Self::Copilot),
+            "opencode" | "open-code" => Some(Self::OpenCode),
             "all" => Some(Self::All),
+            "every" | "skillharbor" | "all-agents" => Some(Self::Every),
             _ => None,
         }
     }
@@ -21,7 +27,10 @@ impl Agent {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Copilot => "copilot",
+            Self::OpenCode => "opencode",
             Self::All => "all",
+            Self::Every => "every",
         }
     }
 }
@@ -46,6 +55,12 @@ pub fn skillharbor_home() -> PathBuf {
 
 pub fn library_dir() -> PathBuf {
     skillharbor_home().join("library")
+}
+
+/// Local mini-catalog for adopted pre-existing skills moved out of host agent folders
+/// so they no longer bloat per-turn agent context.
+pub fn adopted_dir() -> PathBuf {
+    skillharbor_home().join("adopted")
 }
 
 pub fn index_dir() -> PathBuf {
@@ -85,14 +100,27 @@ pub fn embed_cache_dir() -> PathBuf {
 }
 
 /// Directories an agent reads skills from, given a root (project dir or home dir).
-/// Claude Code reads `.claude/skills`; Codex/Cursor/Copilot read `.agents/skills`.
+/// - Claude Code: `.claude/skills`
+/// - Codex / Cursor / Agents: `.agents/skills`
+/// - VS Code Copilot: `.github/skills`
+/// - OpenCode: `.opencode/skills`
+/// - `All`: `.claude/skills` + `.agents/skills` (legacy default)
+/// - `Every`: all four agent adapters (`.claude/skills`, `.agents/skills`, `.github/skills`, `.opencode/skills`)
 pub fn skill_target_dirs(root: &Path, agent: Agent) -> Vec<PathBuf> {
     match agent {
         Agent::Claude => vec![root.join(".claude").join("skills")],
         Agent::Codex => vec![root.join(".agents").join("skills")],
+        Agent::Copilot => vec![root.join(".github").join("skills")],
+        Agent::OpenCode => vec![root.join(".opencode").join("skills")],
         Agent::All => vec![
             root.join(".claude").join("skills"),
             root.join(".agents").join("skills"),
+        ],
+        Agent::Every => vec![
+            root.join(".claude").join("skills"),
+            root.join(".agents").join("skills"),
+            root.join(".github").join("skills"),
+            root.join(".opencode").join("skills"),
         ],
     }
 }

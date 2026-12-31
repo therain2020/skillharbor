@@ -87,6 +87,8 @@ pub struct SkillMeta {
     pub scenarios: Vec<String>,
     #[serde(default)]
     pub team: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
     #[serde(default)]
     pub visibility: Option<String>,
     #[serde(default)]
@@ -108,6 +110,11 @@ pub struct CanonicalSkill {
     pub scenarios: Vec<String>,
     #[serde(default)]
     pub permissions: skillharbor_core::manifest::Permissions,
+    #[serde(
+        default,
+        skip_serializing_if = "skillharbor_core::env::EnvironmentSpec::is_empty"
+    )]
+    pub environment: skillharbor_core::env::EnvironmentSpec,
     pub body: String,
 }
 

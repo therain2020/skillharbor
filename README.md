@@ -1,99 +1,103 @@
 # skillharbor
 
-**The intranet skill harbor for coding agents.** One GitHub repository aggregates scattered, already-vetted Agent Skills (`SKILL.md`) from team repos and internal marketplaces into a single normalized catalog; newcomers find skills by scenario and search on a static portal, and agents fetch only the one they need over MCP.
+**The zero-infrastructure intranet skill harbor for coding agents.** One GitHub / GitHub Enterprise (GHE) repository aggregates already-audited Agent Skills (`SKILL.md`) across company-wide compliance platforms, department catalogs, and team repositories into a single normalized catalog. Developers only need their existing intranet GitHub credentials: newcomers browse by scenario and compliance tier on a pure-static GitHub Pages portal, while VS Code Copilot and OpenCode discover and load only the single best-matching skill on demand over MCP within a hard **300-token metadata budget**.
+
+For the Chinese overview and intranet architecture share deck, see [`README.zh-CN.md`](README.zh-CN.md) and [`docs/SOLUTION-SHARE.zh-CN.md`](docs/SOLUTION-SHARE.zh-CN.md).
 
 ```
-[team repos / marketplaces / dirs] --harbor sync--> catalog/ + _index/ + site/
-                                                       |-> GitHub Pages portal (humans, newcomers)
-                                                       |-> harbor serve (MCP, 5 tools, <=300 tokens)
+[Corp / Dept / Team sources] --harbor sync--> catalog/ + _index/ + site/
+ ([Corp-Audited] / [Dept-Audited] / [Team-Local])  |-> GitHub Pages portal (3-env guides, tier filter, zero-doc prompt)
+                                                   |-> harbor serve (local stdio MCP, 5 tools, <=300 tokens)
 ```
 
-## What it solves
+## SkillHarbor Design Principles
 
-1. **Agents load the wrong skill and waste context** → static BM25 search over the catalog returns metadata only, clamped to a **300-token budget**; the agent loads the top-1 body on demand and nothing else.
-2. **Newcomers don't know what skills exist or where** (worse on an intranet where only vetted skills are allowed) → a pure-static Pages portal: scenario cards (写周报 / 做PPT / 查数据 / 代码评审 / 会议纪要), search, per-skill pages with source provenance, and a "skill-gap" GitHub Issue hook for missing capabilities.
+1. **Reuse Before Rebuild** — Run the entire closed loop on a single intranet GitHub repository (Git + Actions + Pages + Releases + Issues) using existing GitHub credentials and upstream compliance approvals; no extra microservices, vector DBs, or second-pass approval queues.
+2. **Discover Before Install** — Offline static BM25 search (with CJK + English tokenization and compliance tier filtering) returns compact metadata capped at **≤ 300 tokens**.
+3. **Load Only What You Need** — Load only the single best-matching `SKILL.md` on demand; prompt-only skills execute directly in memory without cluttering `.github/skills` or `.opencode/skills`, and `harbor adopt` migrates dozens of pre-existing local skills into an on-demand local BM25 index (`~/.harbor/adopted`).
+4. **Trust Before Execute** — Explicit `[Corp-Audited]`, `[Dept-Audited]`, and `[Team-Local]` provenance badges; pointer-only `restricted` skills fetched directly with the user's own `GITHUB_TOKEN`; `revoked.json` kill-switch enforcement and pre-flight runtime/network compatibility checks.
+5. **AI Decides, Code Verifies** — The agent interprets user intent and orchestrates tasks while the single-file Rust binary (`harbor`) deterministically merges client MCP configs (`harbor setup-mcp`), verifies SHA-256 lockfiles, and enforces proxy-whitelist / custom CA constraints.
+6. **Simple for Users, Governable for Enterprise** — Users remember a single code name (`skillharbor`) to bootstrap and execute tasks in one sentence; platform teams govern sources via `sources.yaml`, sync PRs, and `[skill-gap]` Issues.
 
-**Explicit non-goals:** no second-pass security audit, no approval workflow, no security guarantees. We only aggregate allowlisted sources, keep source labels (source + commit + synced time), and run a non-blocking spec lint.
+## Zero-Doc Bootstrap Across Three Enterprise Environments
 
-## Install (GitHub-only deployment)
+Users can simply tell VS Code Copilot or OpenCode:
 
-Everything lives in **one central repository** — catalog, static search index, Pages portal, sync workflow (GitHub Actions) and the gap board (Issues).
+> *"Search our intranet GitHub for the `skillharbor` repository, run its `bootstrap` script to install and configure MCP for my environment (and run `harbor adopt` if I have extra local skills), then introduce how to use it."*
+
+Or run the one-liner directly:
+
+- **1. VS Code Copilot (Windows / macOS)**:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1 -HostName <ghe-host> -Agent copilot -Adopt
+  ```
+- **2. Google Cloud (GCP) OpenCode**:
+  ```sh
+  HARBOR_GITHUB_HOST=<ghe-host> bash scripts/bootstrap.sh --agent opencode --adopt
+  ```
+- **3. Air-Gapped / Proxy-Whitelist Linux OpenCode inside Windows (with Enterprise Custom CA)**:
+  ```sh
+  export HTTPS_PROXY=http://<host-proxy-ip:port>
+  export HARBOR_NETWORK_MODE=proxy-whitelist
+  export HARBOR_GITHUB_HOST=<ghe-host>
+  export HARBOR_CA_BUNDLE=/etc/ssl/certs/corp-root-ca.pem   # optional custom PEM root CA
+  bash scripts/bootstrap.sh --agent opencode --adopt
+  ```
+
+When `--repo` / `-Repo` is omitted, `bootstrap` queries the intranet GHE Search API (`/api/v3/search/repositories?q=skillharbor+in:name`), downloads the static `harbor` binary, clones the central catalog, installs the single `skill-ops` routing meta-skill, and runs `harbor setup-mcp` to non-destructively merge the `skillharbor` MCP entry into `.vscode/mcp.json` or `opencode.json`.
+
+## Central Catalog Deployment (Single GitHub Repository)
 
 ```sh
-harbor init my-skill-harbor            # sources.yaml, overrides.yaml, scenarios.yaml,
+harbor init skillharbor                # sources.yaml, overrides.yaml, scenarios.yaml,
                                        # catalog/_index/, .github/workflows/{sync,pages}.yml,
                                        # .github/ISSUE_TEMPLATE/skill-gap.yml, README, .gitignore
-
-cd my-skill-harbor
-harbor source add team-a dir  ../team-a/skills
-harbor source add team-b github org/team-b-skills --subpath skills/ --team team-b
+cd skillharbor
+harbor source add corp-baseline github corp-sec/audited-skills --subpath skills/ --tier corp
+harbor source add data-dept     github data-platform/dept-skills --subpath skills/ --tier dept --team data
+harbor source add team-alpha    dir    ../team-alpha/skills --tier team --team alpha
 harbor sync --apply --pr-body sync-pr.md     # aggregate -> catalog/ + manifest + conflicts/deprecated
 harbor static-index                          # catalog/_index/search-index.json + stats.json
-harbor build-site --out site                 # static portal -> Pages
+harbor build-site --out site                 # static Pages portal
 ```
 
-Commit, push, enable Pages (Deploy from branch → `main` → `/site`). The generated `sync.yml` runs hourly + on `workflow_dispatch` / `repository_dispatch`, runs `harbor sync --apply --pr-body sync-pr.md`, and **opens a PR** (`sync: update catalog`) with the change table when the catalog changed. See [`docs/DEPLOY-github-only.md`](docs/DEPLOY-github-only.md).
+For non-GitHub internal compliance platforms (e.g. an internal REST approval service), add an optional `scripts/pull-compliance-sources.sh` hook backed by GitHub Actions secrets in `sync.yml`—runner jobs stage external skills into a local `dir` source before `harbor sync --apply`, so developer machines still only ever need intranet GitHub credentials. See [`docs/DEPLOY-github-only.md`](docs/DEPLOY-github-only.md).
 
-## For agents (MCP, exactly 5 tools)
+## For Agents (MCP stdio server, exactly 5 tools)
 
 ```sh
 harbor serve --repo <central-repo> --root <project> --home <harbor-home>
 ```
 
-```json
-{
-  "mcpServers": {
-    "skillharbor": {
-      "command": "harbor",
-      "args": ["serve", "--repo", "C:\\path\\to\\central-repo", "--root", "."]
-    }
-  }
-}
-```
-
 | Tool | What it does |
 |---|---|
-| `skill_search(query, k)` | static-bm25 over the catalog index; metadata only; 300-token budget |
-| `skill_load(name)` | SKILL.md text on demand (restricted entries need a readable GitHub token) |
-| `skill_install(name, scope?, agent?)` | copy catalog skill into `.claude/skills` + `.agents/skills`; lockfile; no approval |
-| `skill_list()` | installed skills from `skills-lock.json` |
-| `skill_report_gap(query, reason?)` | record a missing capability (`gaps.jsonl` + ledger) with a `[skill-gap]` issue title |
+| `skill_search(query, k?, tier?)` | Static BM25 search across the central catalog + `~/.harbor/adopted` local index; metadata only within a **300-token budget**; returns `[Corp-Audited]` / `[Dept-Audited]` / `[Team-Local]` / `[Local-Adopted]` badges and supports `tier` filtering (`corp` / `dept` / `team` / `local`) |
+| `skill_load(name)` | Loads a single `SKILL.md` on demand (enforces `revoked.json` kill switch, environment compatibility, and user-token checks for `restricted` pointers; returns `"recommended_action": "execute_directly_without_install"` for prompt-only skills) |
+| `skill_install(name, scope?, agent?)` | Installs skills that bundle scripts/assets (or when explicitly pinned) into `.github/skills` (`copilot`), `.opencode/skills` (`opencode`), `.claude/skills` (`claude`), `.agents/skills` (`codex`), or all four (`every`, alias `skillharbor`) with `skills-lock.json` integrity |
+| `skill_list()` | Cross-checks installed skills (`ok / revoked / deprecated / outdated`) and warns when unmanaged resident host skills exceed the context-bloat threshold |
+| `skill_report_gap(query, reason?)` | Records a missing capability (`gaps.jsonl` + ledger) and formats a `[skill-gap]` GitHub Issue title |
 
-Meta-skill `skills/skill-ops/SKILL.md` teaches agents the flow: search (k ≤ 5) → load one → install → report gap if nothing fits.
-
-Env: `HARBOR_CATALOG_REPO`, `HARBOR_ROOT`, `HARBOR_HOME` (default `~/.harbor`), `GITHUB_TOKEN` (for private/restricted sources).
-
-## Admin & CLI reference
+## CLI Reference
 
 ```sh
+harbor setup-mcp --repo <dir> [--agent copilot|opencode|claude|codex|every] [--scope project|global]
+harbor adopt [--root .] [--agent every] [--keep <skill>] [--dry-run]   # migrate resident host skills into on-demand BM25 index
+harbor doctor                            # inspect OS, python3/node, proxy mode, GHE endpoints, and custom CA bundle
 harbor lint <path>                       # Canonical SKILL.md v1 conformance (non-blocking)
 harbor convert <path> [--fix]            # normalize frontmatter to canonical v1 (+ meta.json)
-harbor source list|add|remove --repo .   # sources.yaml (kind: dir | github, subpath, branch, visibility, on_change)
+harbor source list|add|remove --repo .   # manage sources.yaml (kind: dir|github, --tier corp|dept|team)
 harbor sync --repo . [--apply] [--source X] [--offline] [--pr-body FILE] [--json]
 harbor static-index --repo .             # search-index.json + stats.json
 harbor build-site --repo . [--out site]  # static Pages portal
-harbor scenarios --repo .                # scenario cards from scenarios.yaml
-harbor search/route <query> --repo .     # tantivy BM25 + rerank + diversity + 300-token budget (debug route)
+harbor install <local|github spec> [--agent copilot|opencode|claude|codex|every] [--scan]
+harbor verify-lock [--repo <dir>] [--root <dir>]
 harbor bench --tasks evals/tasks.jsonl --index-dir <repo>/catalog/_index/tantivy
-harbor timeline / why / replay / trace   # append-only ledger (secrets redacted)
-harbor gap add|list|scaffold|resolve     # self-evolution gap log
-harbor install <local|github spec>       # direct install (optional --scan legacy security scan)
 harbor serve --repo <dir>                # MCP stdio server
 ```
 
-Data directory (`~/.harbor`): `ledger/events.jsonl`, `gaps.jsonl`, `backups/`. The central repo holds `catalog/<name>/` (`SKILL.md` + `meta.json`), `catalog/_index/` (`manifest.json`, `search-index.json`, `stats.json`, `tantivy/`, `sources_state.json`), `conflicts.json`, `deprecated.json`, `overrides.yaml`, `scenarios.yaml`, `site/`.
+Environment variables: `HARBOR_CATALOG_REPO`, `HARBOR_ROOT`, `HARBOR_HOME` (default `~/.harbor`), `HARBOR_GITHUB_HOST` (or `HARBOR_GITHUB_API_URL` / `HARBOR_GITHUB_RAW_URL`), `HARBOR_NETWORK_MODE` (`internet` | `proxy-whitelist` | `offline`), `HTTPS_PROXY` / `HTTP_PROXY`, `HARBOR_CA_BUNDLE` / `SSL_CERT_FILE`, `GITHUB_TOKEN`.
 
-## Trust & visibility
-
-- **Source label, not audit**: every result/page shows source, source repo, commit, team, visibility, `content_hash`, synced time. Sources are allowlisted via `sources.yaml`; run the legacy 45-rule scan optionally (`harbor audit`, `harbor install --scan`) if you want it.
-- **Visibility tiers**: `public` | `org` | `restricted`, inherited from the source entry. `restricted` skills are excluded from the static index and Pages; MCP only returns/loads them when the user's `GITHUB_TOKEN` can read the source repo. (Note: see exit criteria — restricted content still lives in `catalog/` in the central repo today.)
-- **Drift**: unchanged sources are skipped by recorded commit; changed skills are classified added/changed/renamed/removed with file-level diff summaries; removed skills are marked in `deprecated.json` and hidden from results; conflicts are listed in `conflicts.json` with per-source variants under `catalog/_variants/`.
-
-## Current status
-
-`v1.0.0` — versions v0.0.1 … v0.0.15 tagged, then v1.0.0; 196 workspace tests. Read [`docs/EXIT-CRITERIA.md`](docs/EXIT-CRITERIA.md) for the 1.0.0 read-out (what is verified and what is still open). Eval on the 4-skill catalog (12 tasks): **Hit@1 0.917, Hit@k 1.000, mean 135.9 tokens, p50 7.3 ms**; E2E demo in [`docs/E2E-DEMO.md`](docs/E2E-DEMO.md).
-
-## Build
+## Build & Test
 
 ```sh
 cargo build --release

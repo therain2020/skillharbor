@@ -22,6 +22,7 @@ fn dir_source(name: &str, location: &Path) -> SourceEntry {
         branch: "main".to_string(),
         visibility: "org".to_string(),
         team: Some(name.to_string()),
+        tier: None,
         on_change: "commit".to_string(),
     }
 }
@@ -318,6 +319,7 @@ fn github_offline_skip_and_pr_body() {
         branch: "main".to_string(),
         visibility: "org".to_string(),
         team: None,
+        tier: Some("corp".to_string()),
         on_change: "commit".to_string(),
     };
     let cfg = cfg_with(vec![gh]);
@@ -395,7 +397,13 @@ fn init_central_repo_scaffold() {
     let issue = fs::read_to_string(target.join(".github/ISSUE_TEMPLATE/skill-gap.yml")).unwrap();
     assert!(issue.contains("[skill-gap] "));
     let scenarios = fs::read_to_string(target.join("scenarios.yaml")).unwrap();
-    for name in ["写周报", "做PPT", "查数据", "代码评审", "会议纪要"] {
+    for name in [
+        "Docs & Reports",
+        "Slides & Design",
+        "Data & Spreadsheets",
+        "Code Review & Debug",
+        "Planning & MCP",
+    ] {
         assert!(scenarios.contains(name), "scenario missing: {name}");
     }
     let readme = fs::read_to_string(target.join("README.md")).unwrap();
