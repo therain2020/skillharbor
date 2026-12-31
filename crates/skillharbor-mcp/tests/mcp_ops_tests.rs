@@ -1,15 +1,85 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
 
-use skillharbor_catalog::catalog::{save_manifest, CatalogEntry, Manifest};
+use skillharbor_catalog::catalog::{load_manifest, save_manifest, CatalogEntry, Manifest};
 use skillharbor_core::lock::Scope;
 use skillharbor_core::paths::Agent;
 use skillharbor_install::list_installed;
 use skillharbor_mcp::{
-    adopt_local_skills, ops, setup_mcp_configs, AdoptOptions, HarborServer, ServerConfig,
-    SetupMcpOptions,
+    adopt_local_skills, ops, setup_mcp_configs, vscode_global_mcp_path, AdoptOptions,
+    CatalogRefresher, HarborServer, RefreshOutcome, ServerConfig, SetupMcpOptions,
 };
 use skillharbor_store::ledger::{Event, Ledger};
 use tempfile::TempDir;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct EnvGuard {
+    saved: Vec<(String, Option<OsString>)>,
+}
+
+impl EnvGuard {
+    fn new() -> Self {
+        Self { saved: Vec::new() }
+    }
+
+    fn record(&mut self, key: &str) {
+        if !self.saved.iter().any(|(k, _)| k == key) {
+            self.saved.push((key.to_string(), std::env::var_os(key)));
+        }
+    }
+
+    fn set(&mut self, key: &str, val: impl AsRef<std::ffi::OsStr>) {
+        self.record(key);
+        std::env::set_var(key, val);
+    }
+
+    fn remove(&mut self, key: &str) {
+        self.record(key);
+        std::env::remove_var(key);
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, val) in self.saved.iter().rev() {
+            match val {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+fn clear_network_env(guard: &mut EnvGuard) {
+    for key in [
+        "HARBOR_NETWORK_MODE",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ] {
+        guard.remove(key);
+    }
+}
+
+fn run_git(args: &[&str], cwd: &Path) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("spawn git");
+    assert!(
+        out.status.success(),
+        "git {:?} failed in {}: stdout={} stderr={}",
+        args,
+        cwd.display(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
 
 struct TestEnv {
     _td: TempDir,
@@ -261,9 +331,11 @@ fn install_docx_lists_and_restricted_errors() {
     assert_eq!(res["name"], "docx");
     assert_eq!(res["replaced"], false);
     assert_eq!(res["source"], "catalog/docx");
-    assert!(res["installed_paths"].as_array().unwrap().len() == 2);
+    assert_eq!(res["installed_paths"].as_array().unwrap().len(), 4);
     assert!(env.cfg.root.join(".claude/skills/docx/SKILL.md").is_file());
     assert!(env.cfg.root.join(".agents/skills/docx/SKILL.md").is_file());
+    assert!(env.cfg.root.join(".github/skills/docx/SKILL.md").is_file());
+    assert!(env.cfg.root.join(".opencode/skills/docx/SKILL.md").is_file());
     assert!(env.cfg.root.join("skills-lock.json").is_file());
 
     let lock = list_installed(&env.cfg.root).unwrap();
@@ -342,6 +414,7 @@ fn adopt_local_skills_frees_host_dirs_and_merges_into_mcp_search_and_load() {
         home: env.cfg.home.clone(),
         agent: Agent::Every,
         keep: vec![],
+        include_global: false,
         dry_run: false,
     })
     .unwrap();
@@ -385,6 +458,10 @@ fn load_distinguishes_bundled_script_skills() {
 
 #[test]
 fn setup_mcp_configs_merges_vscode_copilot_and_opencode_without_clobbering() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut env_guard = EnvGuard::new();
+    clear_network_env(&mut env_guard);
+
     let env = temp_cfg();
     let vscode_dir = env.cfg.root.join(".vscode");
     std::fs::create_dir_all(&vscode_dir).unwrap();
@@ -434,6 +511,475 @@ fn setup_mcp_configs_merges_vscode_copilot_and_opencode_without_clobbering() {
         oc_json["mcp"]["skillharbor"]["environment"]["HARBOR_GITHUB_HOST"],
         "ghe.corp.internal"
     );
+}
+
+#[test]
+fn vscode_global_mcp_path_and_offline_opencode_schema() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut env_guard = EnvGuard::new();
+    clear_network_env(&mut env_guard);
+
+    let td = tempfile::tempdir().unwrap();
+    let env = temp_cfg();
+
+    #[cfg(target_os = "windows")]
+    {
+        let roaming = td.path().join("roaming");
+        env_guard.set("APPDATA", &roaming);
+        let expected = roaming.join("Code").join("User").join("mcp.json");
+        assert_eq!(vscode_global_mcp_path(), expected);
+
+        let written = setup_mcp_configs(&SetupMcpOptions {
+            catalog_repo: env.cfg.catalog_repo.clone(),
+            root: env.cfg.root.clone(),
+            home: env.cfg.home.clone(),
+            agent: Agent::Copilot,
+            scope: Scope::Global,
+            harbor_bin: PathBuf::from("harbor.exe"),
+            github_host: None,
+        })
+        .unwrap();
+        assert_eq!(written, vec![expected.clone()]);
+        assert!(expected.is_file());
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&expected).unwrap()).unwrap();
+        assert_eq!(parsed["servers"]["skillharbor"]["command"], "harbor.exe");
+
+        env_guard.remove("APPDATA");
+        let fake_home = td.path().join("win_home");
+        env_guard.set("HOME", &fake_home);
+        env_guard.set("USERPROFILE", &fake_home);
+        assert_eq!(
+            vscode_global_mcp_path(),
+            fake_home
+                .join("AppData")
+                .join("Roaming")
+                .join("Code")
+                .join("User")
+                .join("mcp.json")
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let fake_home = td.path().join("mac_home");
+        env_guard.set("HOME", &fake_home);
+        assert_eq!(
+            vscode_global_mcp_path(),
+            fake_home
+                .join("Library")
+                .join("Application Support")
+                .join("Code")
+                .join("User")
+                .join("mcp.json")
+        );
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let xdg = td.path().join("xdg");
+        env_guard.set("XDG_CONFIG_HOME", &xdg);
+        assert_eq!(
+            vscode_global_mcp_path(),
+            xdg.join("Code").join("User").join("mcp.json")
+        );
+
+        env_guard.remove("XDG_CONFIG_HOME");
+        let fake_home = td.path().join("linux_home");
+        env_guard.set("HOME", &fake_home);
+        assert_eq!(
+            vscode_global_mcp_path(),
+            fake_home
+                .join(".config")
+                .join("Code")
+                .join("User")
+                .join("mcp.json")
+        );
+    }
+
+    let make_oc = |root: PathBuf| -> serde_json::Value {
+        std::fs::create_dir_all(&root).unwrap();
+        let written = setup_mcp_configs(&SetupMcpOptions {
+            catalog_repo: env.cfg.catalog_repo.clone(),
+            root,
+            home: env.cfg.home.clone(),
+            agent: Agent::OpenCode,
+            scope: Scope::Project,
+            harbor_bin: PathBuf::from("harbor"),
+            github_host: None,
+        })
+        .unwrap();
+        serde_json::from_str(&std::fs::read_to_string(&written[0]).unwrap()).unwrap()
+    };
+
+    clear_network_env(&mut env_guard);
+    env_guard.set("HARBOR_NETWORK_MODE", "proxy-whitelist");
+    let oc_proxy_mode = make_oc(td.path().join("oc_proxy_mode"));
+    assert!(oc_proxy_mode.get("$schema").is_none());
+    assert!(oc_proxy_mode["mcp"]["skillharbor"].is_object());
+
+    env_guard.set("HARBOR_NETWORK_MODE", "offline");
+    let oc_offline = make_oc(td.path().join("oc_offline"));
+    assert!(oc_offline.get("$schema").is_none());
+
+    clear_network_env(&mut env_guard);
+    env_guard.set("HTTPS_PROXY", "http://proxy.internal:8080");
+    let oc_proxy_env = make_oc(td.path().join("oc_proxy_env"));
+    assert!(oc_proxy_env.get("$schema").is_none());
+
+    clear_network_env(&mut env_guard);
+    let oc_online = make_oc(td.path().join("oc_online"));
+    assert_eq!(oc_online["$schema"], "https://opencode.ai/config.json");
+}
+
+#[test]
+fn install_smart_default_agent_and_explicit_all() {
+    // 1. Copilot-only workspace -> only .github/skills
+    let copilot_env = temp_cfg();
+    std::fs::create_dir_all(copilot_env.cfg.root.join(".vscode")).unwrap();
+    std::fs::write(copilot_env.cfg.root.join(".vscode/mcp.json"), "{}\n").unwrap();
+    let res = ops::op_install(&copilot_env.cfg, "docx", None, None).unwrap();
+    assert_eq!(res["installed_paths"].as_array().unwrap().len(), 1);
+    assert!(copilot_env
+        .cfg
+        .root
+        .join(".github/skills/docx/SKILL.md")
+        .is_file());
+    assert!(!copilot_env.cfg.root.join(".claude/skills/docx").exists());
+    assert!(!copilot_env.cfg.root.join(".agents/skills/docx").exists());
+    assert!(!copilot_env.cfg.root.join(".opencode/skills/docx").exists());
+
+    // 2. OpenCode-only workspace -> only .opencode/skills
+    let oc_env = temp_cfg();
+    std::fs::write(oc_env.cfg.root.join("opencode.json"), "{}\n").unwrap();
+    let res = ops::op_install(&oc_env.cfg, "docx", None, None).unwrap();
+    assert_eq!(res["installed_paths"].as_array().unwrap().len(), 1);
+    assert!(oc_env
+        .cfg
+        .root
+        .join(".opencode/skills/docx/SKILL.md")
+        .is_file());
+    assert!(!oc_env.cfg.root.join(".github/skills/docx").exists());
+    assert!(!oc_env.cfg.root.join(".claude/skills/docx").exists());
+
+    // 3. Multi-agent workspace -> Every (4 target dirs)
+    let multi_env = temp_cfg();
+    std::fs::create_dir_all(multi_env.cfg.root.join(".vscode")).unwrap();
+    std::fs::write(multi_env.cfg.root.join(".vscode/mcp.json"), "{}\n").unwrap();
+    std::fs::write(multi_env.cfg.root.join("opencode.json"), "{}\n").unwrap();
+    let res = ops::op_install(&multi_env.cfg, "docx", None, None).unwrap();
+    assert_eq!(res["installed_paths"].as_array().unwrap().len(), 4);
+    assert!(multi_env
+        .cfg
+        .root
+        .join(".github/skills/docx/SKILL.md")
+        .is_file());
+    assert!(multi_env
+        .cfg
+        .root
+        .join(".opencode/skills/docx/SKILL.md")
+        .is_file());
+    assert!(multi_env
+        .cfg
+        .root
+        .join(".claude/skills/docx/SKILL.md")
+        .is_file());
+    assert!(multi_env
+        .cfg
+        .root
+        .join(".agents/skills/docx/SKILL.md")
+        .is_file());
+
+    // 4. Explicit agent="all" keeps legacy .claude + .agents semantics even in Copilot workspace
+    let explicit_env = temp_cfg();
+    std::fs::create_dir_all(explicit_env.cfg.root.join(".vscode")).unwrap();
+    std::fs::write(explicit_env.cfg.root.join(".vscode/mcp.json"), "{}\n").unwrap();
+    let res = ops::op_install(&explicit_env.cfg, "docx", None, Some("all")).unwrap();
+    assert_eq!(res["installed_paths"].as_array().unwrap().len(), 2);
+    assert!(explicit_env
+        .cfg
+        .root
+        .join(".claude/skills/docx/SKILL.md")
+        .is_file());
+    assert!(explicit_env
+        .cfg
+        .root
+        .join(".agents/skills/docx/SKILL.md")
+        .is_file());
+    assert!(!explicit_env.cfg.root.join(".github/skills/docx").exists());
+}
+
+#[test]
+fn load_and_install_variant_entry_path_without_overwriting_primary() {
+    let env = temp_cfg();
+    let variant_dir = env
+        .cfg
+        .catalog_repo
+        .join("catalog/_variants/team-a--docx");
+    std::fs::create_dir_all(&variant_dir).unwrap();
+    std::fs::write(
+        variant_dir.join("SKILL.md"),
+        "---\nname: docx\ndescription: Team A custom docx variant\nversion: \"2.0.0\"\n---\n\n# Team A DOCX\n\nCustom variant body.\n",
+    )
+    .unwrap();
+
+    let mut manifest = load_manifest(&env.cfg.catalog_repo).unwrap();
+    let mut variant_entry = entry(
+        "team-a--docx",
+        "Team A custom docx variant",
+        &["docx"],
+        &[],
+        "org",
+        false,
+    );
+    variant_entry.path = "catalog/_variants/team-a--docx".to_string();
+    manifest.entries.push(variant_entry);
+    save_manifest(&env.cfg.catalog_repo, &manifest).unwrap();
+
+    let loaded = ops::op_load(&env.cfg, "team-a--docx").unwrap();
+    assert_eq!(loaded["name"], "team-a--docx");
+    assert_eq!(loaded["path"], "catalog/_variants/team-a--docx");
+    assert!(loaded["skill_md"]
+        .as_str()
+        .unwrap()
+        .contains("Custom variant body."));
+
+    std::fs::create_dir_all(env.cfg.root.join(".vscode")).unwrap();
+    std::fs::write(env.cfg.root.join(".vscode/mcp.json"), "{}\n").unwrap();
+
+    ops::op_install(&env.cfg, "docx", None, None).unwrap();
+    let installed_variant = ops::op_install(&env.cfg, "team-a--docx", None, None).unwrap();
+    assert_eq!(installed_variant["name"], "team-a--docx");
+    assert_eq!(installed_variant["source"], "catalog/_variants/team-a--docx");
+
+    let primary_md =
+        std::fs::read_to_string(env.cfg.root.join(".github/skills/docx/SKILL.md")).unwrap();
+    let variant_md =
+        std::fs::read_to_string(env.cfg.root.join(".github/skills/team-a--docx/SKILL.md"))
+            .unwrap();
+    assert!(primary_md.contains("create and edit Microsoft Word documents with styles"));
+    assert!(variant_md.contains("Custom variant body."));
+
+    let lock = list_installed(&env.cfg.root).unwrap();
+    assert!(lock.find("docx").is_some());
+    assert!(lock.find("team-a--docx").is_some());
+}
+
+#[test]
+fn catalog_refresher_skips_non_git_respects_ttl_zero_and_pulls_bare_repo() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut env_guard = EnvGuard::new();
+
+    let td = tempfile::tempdir().unwrap();
+    let non_git = td.path().join("plain");
+    std::fs::create_dir_all(&non_git).unwrap();
+    assert_eq!(
+        CatalogRefresher::new(non_git, None, 1800).refresh_if_due(),
+        RefreshOutcome::SkippedNotGitRepo
+    );
+
+    let bare = td.path().join("origin.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    run_git(&["init", "--bare"], &bare);
+    run_git(&["symbolic-ref", "HEAD", "refs/heads/main"], &bare);
+
+    let seed = td.path().join("seed");
+    run_git(&["clone", bare.to_str().unwrap(), seed.to_str().unwrap()], td.path());
+    run_git(&["config", "user.name", "Test"], &seed);
+    run_git(&["config", "user.email", "test@example.com"], &seed);
+    std::fs::create_dir_all(seed.join("catalog/_index")).unwrap();
+    std::fs::write(seed.join("revoked.json"), r#"{"revoked":[]}"#).unwrap();
+    std::fs::write(
+        seed.join("catalog/_index/manifest.json"),
+        r#"{"schema":1,"generated_at":1,"entries":[]}"#,
+    )
+    .unwrap();
+    run_git(&["add", "."], &seed);
+    run_git(
+        &["-c", "commit.gpgsign=false", "commit", "-m", "initial"],
+        &seed,
+    );
+    run_git(&["push", "-u", "origin", "main"], &seed);
+
+    let client = td.path().join("client");
+    run_git(&["clone", bare.to_str().unwrap(), client.to_str().unwrap()], td.path());
+
+    assert_eq!(
+        CatalogRefresher::new(client.clone(), None, 0).refresh_if_due(),
+        RefreshOutcome::SkippedDisabled
+    );
+    env_guard.set("HARBOR_AUTO_SYNC_TTL_SECS", "0");
+    let cfg_disabled = ServerConfig {
+        catalog_repo: client.clone(),
+        root: td.path().join("root"),
+        home: td.path().join("home"),
+        github_token: None,
+        actor: "mcp".to_string(),
+    };
+    assert_eq!(
+        CatalogRefresher::from_config(&cfg_disabled).refresh_if_due(),
+        RefreshOutcome::SkippedDisabled
+    );
+    env_guard.remove("HARBOR_AUTO_SYNC_TTL_SECS");
+
+    std::fs::write(
+        seed.join("revoked.json"),
+        r#"{"revoked":[{"name":"bad-skill","reason":"compromised"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        seed.join("catalog/_index/manifest.json"),
+        r#"{"schema":1,"generated_at":2,"entries":[]}"#,
+    )
+    .unwrap();
+    run_git(&["add", "."], &seed);
+    run_git(
+        &["-c", "commit.gpgsign=false", "commit", "-m", "revoke bad-skill"],
+        &seed,
+    );
+    run_git(&["push", "origin", "main"], &seed);
+
+    assert!(!std::fs::read_to_string(client.join("revoked.json"))
+        .unwrap()
+        .contains("bad-skill"));
+
+    let refresher = CatalogRefresher::new(client.clone(), None, 1800);
+    assert_eq!(refresher.refresh_if_due(), RefreshOutcome::Pulled);
+    assert!(std::fs::read_to_string(client.join("revoked.json"))
+        .unwrap()
+        .contains("bad-skill"));
+    assert!(std::fs::read_to_string(client.join("catalog/_index/manifest.json"))
+        .unwrap()
+        .contains("\"generated_at\":2"));
+    assert_eq!(refresher.refresh_if_due(), RefreshOutcome::SkippedThrottled);
+
+    let broken_remote = td.path().join("does-not-exist.git");
+    run_git(
+        &["remote", "set-url", "origin", broken_remote.to_str().unwrap()],
+        &client,
+    );
+    let offline_refresher = CatalogRefresher::new(client, None, 1800);
+    assert_eq!(offline_refresher.refresh_if_due(), RefreshOutcome::Failed);
+}
+
+#[test]
+fn adopt_local_skills_include_global_adopts_both_and_keeps_skill_ops() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut env_guard = EnvGuard::new();
+
+    let env = temp_cfg();
+    let fake_home = env._td.path().join("fake_home");
+    env_guard.set("HOME", &fake_home);
+    env_guard.set("USERPROFILE", &fake_home);
+
+    let proj_copilot = env.cfg.root.join(".github/skills");
+    write_skill(
+        &proj_copilot,
+        "skill-ops",
+        "Project meta skill",
+        &["skillharbor"],
+        "# Project Skill Ops",
+    );
+    write_skill(
+        &proj_copilot,
+        "proj-wild",
+        "Project wild skill",
+        &["proj"],
+        "# Project Wild",
+    );
+
+    let global_copilot = fake_home.join(".copilot/skills");
+    write_skill(
+        &global_copilot,
+        "skill-ops",
+        "Global meta skill",
+        &["skillharbor"],
+        "# Global Skill Ops",
+    );
+    write_skill(
+        &global_copilot,
+        "global-copilot-wild",
+        "Global copilot wild skill",
+        &["copilot"],
+        "# Global Copilot Wild",
+    );
+
+    let global_oc = fake_home.join(".config/opencode/skills");
+    write_skill(
+        &global_oc,
+        "global-oc-wild",
+        "Global opencode wild skill",
+        &["opencode"],
+        "# Global OpenCode Wild",
+    );
+
+    let global_claude = fake_home.join(".claude/skills");
+    write_skill(
+        &global_claude,
+        "global-claude-wild",
+        "Global claude wild skill",
+        &["claude"],
+        "# Global Claude Wild",
+    );
+
+    let report = adopt_local_skills(&AdoptOptions {
+        root: env.cfg.root.clone(),
+        home: env.cfg.home.clone(),
+        agent: Agent::Every,
+        keep: vec![],
+        include_global: true,
+        dry_run: false,
+    })
+    .unwrap();
+
+    for expected in [
+        "proj-wild",
+        "global-copilot-wild",
+        "global-oc-wild",
+        "global-claude-wild",
+    ] {
+        assert!(
+            report.adopted.iter().any(|s| s == expected),
+            "missing {expected} in {:?}",
+            report.adopted
+        );
+    }
+    assert_eq!(report.kept, vec!["skill-ops".to_string()]);
+    assert!(proj_copilot.join("skill-ops/SKILL.md").is_file());
+    assert!(global_copilot.join("skill-ops/SKILL.md").is_file());
+    assert!(!proj_copilot.join("proj-wild").exists());
+    assert!(!global_copilot.join("global-copilot-wild").exists());
+    assert!(!global_oc.join("global-oc-wild").exists());
+    assert!(!global_claude.join("global-claude-wild").exists());
+
+    let loaded_proj = ops::op_load(&env.cfg, "proj-wild").unwrap();
+    assert!(loaded_proj["skill_md"]
+        .as_str()
+        .unwrap()
+        .contains("Project Wild"));
+    let loaded_global = ops::op_load(&env.cfg, "global-oc-wild").unwrap();
+    assert!(loaded_global["skill_md"]
+        .as_str()
+        .unwrap()
+        .contains("Global OpenCode Wild"));
+
+    // Verify deduplication when root == fake_home
+    write_skill(
+        &global_claude,
+        "dedup-skill",
+        "Single skill in home",
+        &["dedup"],
+        "# Dedup",
+    );
+    let dedup_report = adopt_local_skills(&AdoptOptions {
+        root: fake_home.clone(),
+        home: env.cfg.home.clone(),
+        agent: Agent::Claude,
+        keep: vec![],
+        include_global: true,
+        dry_run: false,
+    })
+    .unwrap();
+    assert_eq!(dedup_report.adopted, vec!["dedup-skill".to_string()]);
+    assert_eq!(dedup_report.removed_dirs.len(), 1);
 }
 
 #[test]

@@ -17,7 +17,7 @@ use skillharbor_core::hash::hash_directory;
 use skillharbor_core::lock::{Lockfile, LOCKFILE_NAME};
 use skillharbor_core::manifest::{SkillManifest, SKILL_FILE_NAME};
 use skillharbor_core::now_unix;
-use skillharbor_core::paths::{skill_target_dirs, Agent};
+use skillharbor_core::paths::{home_dir, skill_target_dirs, Agent};
 use skillharbor_site::write_static_artifacts;
 
 pub const ADOPTED_REPO_SUBDIR: &str = "adopted";
@@ -31,6 +31,8 @@ pub struct AdoptOptions {
     pub agent: Agent,
     /// Additional skill names to keep pinned in host directories alongside `skill-ops`.
     pub keep: Vec<String>,
+    /// Also scan common user-global skill directories matching `agent`.
+    pub include_global: bool,
     pub dry_run: bool,
 }
 
@@ -46,6 +48,52 @@ pub struct AdoptReport {
 
 pub fn adopted_repo_dir(home: &Path) -> PathBuf {
     home.join(ADOPTED_REPO_SUBDIR)
+}
+
+/// Returns common user-level skill directories for the selected agent adapter(s).
+pub fn global_skill_scan_dirs(user_home: &Path, agent: Agent) -> Vec<PathBuf> {
+    match agent {
+        Agent::Claude => vec![user_home.join(".claude").join("skills")],
+        Agent::Codex => vec![user_home.join(".agents").join("skills")],
+        Agent::Copilot => vec![
+            user_home.join(".github").join("skills"),
+            user_home.join(".copilot").join("skills"),
+        ],
+        Agent::OpenCode => vec![
+            user_home.join(".opencode").join("skills"),
+            user_home.join(".config").join("opencode").join("skills"),
+        ],
+        Agent::All => vec![
+            user_home.join(".claude").join("skills"),
+            user_home.join(".agents").join("skills"),
+        ],
+        Agent::Every => vec![
+            user_home.join(".claude").join("skills"),
+            user_home.join(".agents").join("skills"),
+            user_home.join(".github").join("skills"),
+            user_home.join(".copilot").join("skills"),
+            user_home.join(".opencode").join("skills"),
+            user_home.join(".config").join("opencode").join("skills"),
+        ],
+    }
+}
+
+fn prune_lockfile(lock_path: &Path, adopted_names: &BTreeSet<String>) {
+    if !lock_path.is_file() {
+        return;
+    }
+    if let Ok(raw) = std::fs::read_to_string(lock_path) {
+        if let Ok(mut lock) = serde_json::from_str::<Lockfile>(&raw) {
+            let before = lock.skills.len();
+            lock.skills.retain(|s| !adopted_names.contains(&s.name));
+            if lock.skills.len() != before {
+                if let Ok(mut text) = serde_json::to_string_pretty(&lock) {
+                    text.push('\n');
+                    let _ = std::fs::write(lock_path, text);
+                }
+            }
+        }
+    }
 }
 
 fn should_keep(name: &str, extra_keep: &BTreeSet<String>) -> bool {
@@ -122,8 +170,19 @@ pub fn adopt_local_skills(opts: &AdoptOptions) -> Result<AdoptReport, String> {
     let mut discovered: Vec<(String, PathBuf)> = Vec::new();
     let mut kept_set: BTreeSet<String> = BTreeSet::new();
 
-    for target_dir in skill_target_dirs(&opts.root, opts.agent) {
+    let user_home = home_dir();
+    let mut candidate_dirs = skill_target_dirs(&opts.root, opts.agent);
+    if opts.include_global {
+        candidate_dirs.extend(global_skill_scan_dirs(&user_home, opts.agent));
+    }
+    let mut seen_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+
+    for target_dir in candidate_dirs {
         if !target_dir.is_dir() {
+            continue;
+        }
+        let canon = std::fs::canonicalize(&target_dir).unwrap_or_else(|_| target_dir.clone());
+        if !seen_dirs.insert(canon) {
             continue;
         }
         let entries = std::fs::read_dir(&target_dir)
@@ -186,55 +245,57 @@ pub fn adopt_local_skills(opts: &AdoptOptions) -> Result<AdoptReport, String> {
             .filter(|n| !n.is_empty() && !n.contains(['/', '\\']))
             .unwrap_or_else(|| folder_name.clone());
 
-        let dest_dir = adopted_catalog.join(&canonical_name);
-        if dest_dir.exists() {
-            std::fs::remove_dir_all(&dest_dir)
-                .map_err(|e| format!("clean {}: {e}", dest_dir.display()))?;
-        }
-        copy_tree_recursive(&src_dir, &dest_dir)?;
-        let content_hash = hash_directory(&dest_dir).unwrap_or_default();
+        if adopted_names.insert(canonical_name.clone()) {
+            let dest_dir = adopted_catalog.join(&canonical_name);
+            if dest_dir.exists() {
+                std::fs::remove_dir_all(&dest_dir)
+                    .map_err(|e| format!("clean {}: {e}", dest_dir.display()))?;
+            }
+            copy_tree_recursive(&src_dir, &dest_dir)?;
+            let content_hash = hash_directory(&dest_dir).unwrap_or_default();
 
-        let entry = CatalogEntry {
-            name: canonical_name.clone(),
-            description: parsed
-                .as_ref()
-                .map(|m| m.description.clone())
-                .filter(|d| !d.trim().is_empty())
-                .unwrap_or_else(|| format!("Adopted local skill `{canonical_name}`")),
-            version: parsed.as_ref().and_then(|m| m.version.clone()),
-            license: parsed.as_ref().and_then(|m| m.license.clone()),
-            triggers: parsed
-                .as_ref()
-                .map(|m| m.triggers.clone())
-                .unwrap_or_default(),
-            scenarios: Vec::new(),
-            source: "local-adopted".to_string(),
-            source_repo: None,
-            source_path: None,
-            source_commit: None,
-            content_hash,
-            team: None,
-            tier: Some("local".to_string()),
-            visibility: "org".to_string(),
-            environment: parsed
-                .as_ref()
-                .map(|m| m.environment.clone())
-                .unwrap_or_default(),
-            path: format!("{CATALOG_DIR}/{canonical_name}"),
-            synced_at: now,
-            deprecated: false,
-            revoked: false,
-            revoked_reason: None,
-        };
+            let entry = CatalogEntry {
+                name: canonical_name.clone(),
+                description: parsed
+                    .as_ref()
+                    .map(|m| m.description.clone())
+                    .filter(|d| !d.trim().is_empty())
+                    .unwrap_or_else(|| format!("Adopted local skill `{canonical_name}`")),
+                version: parsed.as_ref().and_then(|m| m.version.clone()),
+                license: parsed.as_ref().and_then(|m| m.license.clone()),
+                triggers: parsed
+                    .as_ref()
+                    .map(|m| m.triggers.clone())
+                    .unwrap_or_default(),
+                scenarios: Vec::new(),
+                source: "local-adopted".to_string(),
+                source_repo: None,
+                source_path: None,
+                source_commit: None,
+                content_hash,
+                team: None,
+                tier: Some("local".to_string()),
+                visibility: "org".to_string(),
+                environment: parsed
+                    .as_ref()
+                    .map(|m| m.environment.clone())
+                    .unwrap_or_default(),
+                path: format!("{CATALOG_DIR}/{canonical_name}"),
+                synced_at: now,
+                deprecated: false,
+                revoked: false,
+                revoked_reason: None,
+            };
 
-        if let Some(existing) = manifest
-            .entries
-            .iter_mut()
-            .find(|e| e.name == canonical_name)
-        {
-            *existing = entry;
-        } else {
-            manifest.entries.push(entry);
+            if let Some(existing) = manifest
+                .entries
+                .iter_mut()
+                .find(|e| e.name == canonical_name)
+            {
+                *existing = entry;
+            } else {
+                manifest.entries.push(entry);
+            }
         }
 
         let backup_dest = backup_root.join(format!("adopted-{folder_name}-{now}-{idx}"));
@@ -242,7 +303,6 @@ pub fn adopt_local_skills(opts: &AdoptOptions) -> Result<AdoptReport, String> {
         std::fs::remove_dir_all(&src_dir)
             .map_err(|e| format!("remove host skill {}: {e}", src_dir.display()))?;
 
-        adopted_names.insert(canonical_name);
         removed_dirs.push(src_dir.to_string_lossy().into_owned());
     }
 
@@ -252,19 +312,12 @@ pub fn adopt_local_skills(opts: &AdoptOptions) -> Result<AdoptReport, String> {
     write_static_artifacts(&adopted_repo).map_err(|e| e.to_string())?;
 
     // Prune adopted skills from host skills-lock.json so lockfile reflects active pinned skills only.
-    let lock_path = opts.root.join(LOCKFILE_NAME);
-    if lock_path.is_file() {
-        if let Ok(raw) = std::fs::read_to_string(&lock_path) {
-            if let Ok(mut lock) = serde_json::from_str::<Lockfile>(&raw) {
-                let before = lock.skills.len();
-                lock.skills.retain(|s| !adopted_names.contains(&s.name));
-                if lock.skills.len() != before {
-                    if let Ok(mut text) = serde_json::to_string_pretty(&lock) {
-                        text.push('\n');
-                        let _ = std::fs::write(&lock_path, text);
-                    }
-                }
-            }
+    prune_lockfile(&opts.root.join(LOCKFILE_NAME), &adopted_names);
+    if opts.include_global {
+        let root_canon = std::fs::canonicalize(&opts.root).unwrap_or_else(|_| opts.root.clone());
+        let home_canon = std::fs::canonicalize(&user_home).unwrap_or_else(|_| user_home.clone());
+        if home_canon != root_canon {
+            prune_lockfile(&user_home.join(LOCKFILE_NAME), &adopted_names);
         }
     }
 

@@ -131,13 +131,74 @@ fn serve_args(opts: &SetupMcpOptions) -> Vec<String> {
     ]
 }
 
-/// Upserts VS Code Copilot MCP config (`.vscode/mcp.json`, top-level `"servers"` key).
+fn non_empty_env_path(key: &str) -> Option<PathBuf> {
+    let val = std::env::var_os(key)?;
+    if val.is_empty() {
+        return None;
+    }
+    if let Some(s) = val.to_str() {
+        if s.trim().is_empty() {
+            return None;
+        }
+    }
+    Some(PathBuf::from(val))
+}
+
+/// Resolves VS Code Copilot's user-level MCP configuration file path for the current OS.
+pub fn vscode_global_mcp_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = non_empty_env_path("APPDATA") {
+            return appdata.join("Code").join("User").join("mcp.json");
+        }
+        home_dir()
+            .join("AppData")
+            .join("Roaming")
+            .join("Code")
+            .join("User")
+            .join("mcp.json")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        home_dir()
+            .join("Library")
+            .join("Application Support")
+            .join("Code")
+            .join("User")
+            .join("mcp.json")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Some(xdg) = non_empty_env_path("XDG_CONFIG_HOME") {
+            return xdg.join("Code").join("User").join("mcp.json");
+        }
+        home_dir()
+            .join(".config")
+            .join("Code")
+            .join("User")
+            .join("mcp.json")
+    }
+}
+
+fn is_restricted_network_mode() -> bool {
+    if let Ok(mode) = std::env::var("HARBOR_NETWORK_MODE") {
+        let trimmed = mode.trim();
+        if !trimmed.is_empty() {
+            return matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "proxy-whitelist" | "offline" | "airgapped" | "air-gapped"
+            );
+        }
+    }
+    active_proxy().is_some()
+}
+
+/// Upserts VS Code Copilot MCP config (`.vscode/mcp.json` or OS user `Code/User/mcp.json`, top-level `"servers"` key).
 fn write_vscode_copilot_config(opts: &SetupMcpOptions) -> Result<PathBuf, String> {
-    let base = match opts.scope {
-        Scope::Project => opts.root.clone(),
-        Scope::Global => home_dir(),
+    let path = match opts.scope {
+        Scope::Project => opts.root.join(".vscode").join("mcp.json"),
+        Scope::Global => vscode_global_mcp_path(),
     };
-    let path = base.join(".vscode").join("mcp.json");
     let mut root_obj = read_json_object(&path)?;
     let servers_val = root_obj
         .entry("servers".to_string())
@@ -170,9 +231,11 @@ fn write_opencode_config(opts: &SetupMcpOptions) -> Result<PathBuf, String> {
             .join("opencode.json"),
     };
     let mut root_obj = read_json_object(&path)?;
-    root_obj
-        .entry("$schema".to_string())
-        .or_insert_with(|| Value::String("https://opencode.ai/config.json".to_string()));
+    if !is_restricted_network_mode() {
+        root_obj
+            .entry("$schema".to_string())
+            .or_insert_with(|| Value::String("https://opencode.ai/config.json".to_string()));
+    }
     let mcp_val = root_obj
         .entry("mcp".to_string())
         .or_insert_with(|| Value::Object(Map::new()));

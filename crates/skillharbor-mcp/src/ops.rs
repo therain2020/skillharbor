@@ -1,11 +1,13 @@
 //! Testable operations behind the five MCP tools.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use skillharbor_catalog::catalog::{infer_tier, load_manifest, tier_badge, CatalogEntry};
+use skillharbor_catalog::catalog::{
+    infer_tier, load_manifest, tier_badge, CatalogEntry, CATALOG_DIR, VARIANTS_DIR,
+};
 use skillharbor_core::env::{check_compatibility, HostEnvironment};
 use skillharbor_core::github::{active_ca_bundle, github_api_base, github_raw_base};
 use skillharbor_core::lock::Scope;
@@ -48,13 +50,70 @@ fn parse_scope(raw: Option<&str>) -> Result<Scope, String> {
         .ok_or_else(|| format!("invalid scope `{raw}`: expected `project` or `global`"))
 }
 
-fn parse_agent(raw: Option<&str>) -> Result<Agent, String> {
-    let raw = raw.unwrap_or("all");
+/// Detects the default target agent adapter from project/workspace configuration markers.
+///
+/// Returns the single matching adapter when exactly one client is detected, or `Agent::Every`
+/// when multiple clients or no client markers are present.
+pub fn detect_default_agent(root: &Path) -> Agent {
+    let mut matched = Vec::new();
+    if root.join(".vscode").join("mcp.json").is_file()
+        || root.join(".github").join("skills").is_dir()
+    {
+        matched.push(Agent::Copilot);
+    }
+    if root.join("opencode.json").is_file()
+        || root.join(".opencode").join("skills").is_dir()
+    {
+        matched.push(Agent::OpenCode);
+    }
+    if root.join(".mcp.json").is_file()
+        || root.join(".claude").join("skills").is_dir()
+    {
+        matched.push(Agent::Claude);
+    }
+    if root.join(".agents").join("skills").is_dir() {
+        matched.push(Agent::Codex);
+    }
+    if matched.len() == 1 {
+        matched[0]
+    } else {
+        Agent::Every
+    }
+}
+
+fn parse_agent(raw: &str) -> Result<Agent, String> {
     Agent::parse(raw).ok_or_else(|| {
         format!(
             "invalid agent `{raw}`: expected `all`, `every`, `skillharbor`, `claude`, `codex`, `copilot`, or `opencode`"
         )
     })
+}
+
+fn is_variant_entry(entry: &CatalogEntry) -> bool {
+    let normalized = entry.path.trim().replace('\\', "/");
+    let trimmed = normalized.trim_start_matches('/');
+    trimmed.starts_with(&format!("{VARIANTS_DIR}/"))
+}
+
+fn resolve_skill_dir(owning_repo: &Path, entry: &CatalogEntry, name: &str) -> (PathBuf, String) {
+    let normalized = entry.path.trim().replace('\\', "/");
+    let rel_trimmed = normalized.trim_matches('/');
+    let rel_path = Path::new(rel_trimmed);
+    let is_safe = !rel_trimmed.is_empty()
+        && !rel_path.is_absolute()
+        && rel_path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if is_safe {
+        let candidate = owning_repo.join(rel_trimmed);
+        if candidate.is_dir() {
+            return (candidate, rel_trimmed.to_string());
+        }
+    }
+    (
+        owning_repo.join(CATALOG_DIR).join(name),
+        format!("{CATALOG_DIR}/{name}"),
+    )
 }
 
 fn search_index_path(repo: &Path) -> std::path::PathBuf {
@@ -374,9 +433,7 @@ pub fn op_load(cfg: &ServerConfig, name: &str) -> Result<Value, String> {
         ));
     }
     let restricted = is_restricted(&entry);
-    let skill_dir = owning_repo
-        .join(skillharbor_catalog::catalog::CATALOG_DIR)
-        .join(name);
+    let (skill_dir, effective_rel) = resolve_skill_dir(&owning_repo, &entry, name);
 
     let (text, has_bundled_files) = if restricted {
         let deny = || format!("permission denied or fetch failed for restricted skill: {name}");
@@ -428,18 +485,25 @@ pub fn op_load(cfg: &ServerConfig, name: &str) -> Result<Value, String> {
     };
 
     let (out_name, description, version, license, allowed_tools, triggers) = match parsed {
-        Some(m) => (
-            m.name,
-            m.description,
-            m.version.or_else(|| entry.version.clone()),
-            m.license.or_else(|| entry.license.clone()),
-            m.allowed_tools,
-            if m.triggers.is_empty() {
-                entry.triggers.clone()
+        Some(m) => {
+            let resolved_name = if is_variant_entry(&entry) && m.name != entry.name {
+                entry.name.clone()
             } else {
-                m.triggers
-            },
-        ),
+                m.name
+            };
+            (
+                resolved_name,
+                m.description,
+                m.version.or_else(|| entry.version.clone()),
+                m.license.or_else(|| entry.license.clone()),
+                m.allowed_tools,
+                if m.triggers.is_empty() {
+                    entry.triggers.clone()
+                } else {
+                    m.triggers
+                },
+            )
+        }
         None => (
             entry.name.clone(),
             entry.description.clone(),
@@ -453,13 +517,9 @@ pub fn op_load(cfg: &ServerConfig, name: &str) -> Result<Value, String> {
     let chars = text.chars().count();
     let skill_md = truncate_chars(&text, SKILL_MD_LIMIT);
     let rel_path = if from_adopted {
-        format!(
-            "adopted/{}/{}",
-            skillharbor_catalog::catalog::CATALOG_DIR,
-            name
-        )
+        format!("adopted/{effective_rel}")
     } else {
-        format!("{}/{}", skillharbor_catalog::catalog::CATALOG_DIR, name)
+        effective_rel
     };
     cfg.ledger()
         .append(
@@ -502,7 +562,14 @@ pub fn op_install(
     agent: Option<&str>,
 ) -> Result<Value, String> {
     let scope = parse_scope(scope)?;
-    let agent = parse_agent(agent)?;
+    let root = match scope {
+        Scope::Project => cfg.root.clone(),
+        Scope::Global => skillharbor_core::paths::home_dir(),
+    };
+    let agent = match agent {
+        Some(raw) => parse_agent(raw)?,
+        None => detect_default_agent(&root),
+    };
     let (entry, owning_repo, from_adopted) = resolve_entry_across_catalogs(cfg, name)?;
     if entry.revoked {
         let reason = entry
@@ -521,10 +588,6 @@ pub fn op_install(
         ));
     }
 
-    let root = match scope {
-        Scope::Project => cfg.root.clone(),
-        Scope::Global => skillharbor_core::paths::home_dir(),
-    };
     let opts = InstallOptions {
         root,
         scope,
@@ -564,18 +627,15 @@ pub fn op_install(
         let res = install_skill(&src, &opts).map_err(|e| e.to_string())?;
         (res, format!("github:{repo}@{git_ref}"))
     } else {
-        let dir = owning_repo
-            .join(skillharbor_catalog::catalog::CATALOG_DIR)
-            .join(name);
-        let skill_manifest = SkillManifest::from_path(&dir).map_err(|e| e.to_string())?;
+        let (dir, effective_rel) = resolve_skill_dir(&owning_repo, &entry, name);
+        let mut skill_manifest = SkillManifest::from_path(&dir).map_err(|e| e.to_string())?;
+        if is_variant_entry(&entry) && skill_manifest.name != entry.name {
+            skill_manifest.name = entry.name.clone();
+        }
         let source_rel = if from_adopted {
-            format!(
-                "adopted/{}/{}",
-                skillharbor_catalog::catalog::CATALOG_DIR,
-                name
-            )
+            format!("adopted/{effective_rel}")
         } else {
-            format!("{}/{}", skillharbor_catalog::catalog::CATALOG_DIR, name)
+            effective_rel
         };
         let fetched = FetchedSkill {
             manifest: skill_manifest,

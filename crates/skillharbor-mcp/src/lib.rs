@@ -3,11 +3,13 @@
 
 pub mod adopt;
 pub mod ops;
+pub mod refresh;
 pub mod server;
 pub mod setup;
 
 pub use adopt::*;
 pub use ops::*;
+pub use refresh::*;
 pub use server::{serve_stdio, HarborServer};
 pub use setup::*;
 

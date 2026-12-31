@@ -7,6 +7,7 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::transport::stdio;
 use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler, ServiceExt};
 
+use crate::refresh::CatalogRefresher;
 use crate::{ops, ServerConfig};
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -39,11 +40,20 @@ struct ReportGapArgs {
 #[derive(Clone)]
 pub struct HarborServer {
     cfg: Arc<ServerConfig>,
+    refresher: Arc<CatalogRefresher>,
 }
 
 impl HarborServer {
     pub fn new(cfg: ServerConfig) -> Self {
-        Self { cfg: Arc::new(cfg) }
+        let refresher = Arc::new(CatalogRefresher::from_config(&cfg));
+        Self {
+            cfg: Arc::new(cfg),
+            refresher,
+        }
+    }
+
+    pub fn refresher(&self) -> Arc<CatalogRefresher> {
+        Arc::clone(&self.refresher)
     }
 }
 
@@ -63,6 +73,7 @@ impl HarborServer {
         &self,
         Parameters(args): Parameters<SearchArgs>,
     ) -> Result<CallToolResult, McpError> {
+        self.refresher.spawn_if_due();
         tool_result(ops::op_search_with_tier(
             &self.cfg,
             &args.query,
@@ -78,6 +89,7 @@ impl HarborServer {
         &self,
         Parameters(args): Parameters<LoadArgs>,
     ) -> Result<CallToolResult, McpError> {
+        self.refresher.spawn_if_due();
         tool_result(ops::op_load(&self.cfg, &args.name))
     }
 
@@ -100,6 +112,7 @@ impl HarborServer {
         description = "List resident installed skills, adopted zero-context local skills, and host context bloat warnings"
     )]
     async fn skill_list(&self) -> Result<CallToolResult, McpError> {
+        self.refresher.spawn_if_due();
         tool_result(ops::op_list(&self.cfg))
     }
 
@@ -126,6 +139,10 @@ impl ServerHandler for HarborServer {}
 /// Serve the MCP protocol over stdin/stdout until the client disconnects.
 pub async fn serve_stdio(cfg: ServerConfig) -> Result<(), Box<dyn std::error::Error>> {
     let server = HarborServer::new(cfg);
+    let refresher = server.refresher();
+    tokio::spawn(async move {
+        let _ = refresher.spawn_if_due();
+    });
     let service = server.serve(stdio()).await?;
     service.waiting().await?;
     Ok(())

@@ -258,6 +258,9 @@ enum Cmd {
         /// Additional skill names to keep pinned in host directories alongside skill-ops
         #[arg(long)]
         keep: Vec<String>,
+        /// Also scan common user-global skill directories matching --agent
+        #[arg(long)]
+        include_global: bool,
         /// Preview skills that would be adopted without modifying disk
         #[arg(long)]
         dry_run: bool,
@@ -636,9 +639,10 @@ pub fn run() -> ExitCode {
             home,
             agent,
             keep,
+            include_global,
             dry_run,
             json,
-        } => cmd_adopt(root, home, agent.into(), keep, dry_run, json),
+        } => cmd_adopt(root, home, agent.into(), keep, include_global, dry_run, json),
         Cmd::Timeline {
             subject,
             limit,
@@ -1358,6 +1362,7 @@ fn cmd_adopt(
     home: Option<PathBuf>,
     agent: Agent,
     keep: Vec<String>,
+    include_global: bool,
     dry_run: bool,
     json: bool,
 ) -> Result<(), String> {
@@ -1368,6 +1373,7 @@ fn cmd_adopt(
         home,
         agent,
         keep,
+        include_global,
         dry_run,
     })?;
     if !dry_run {
@@ -2322,9 +2328,8 @@ mod tests {
             "--root",
             ".",
             "--agent",
-            "opencode",
-            "--keep",
-            "custom-pin",
+            "every",
+            "--include-global",
             "--dry-run",
         ]);
         assert!(parsed_adopt.is_ok());
