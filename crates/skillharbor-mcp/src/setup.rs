@@ -136,6 +136,7 @@ fn serve_args(opts: &SetupMcpOptions) -> Vec<String> {
     ]
 }
 
+#[cfg(not(target_os = "macos"))]
 fn non_empty_env_path(key: &str) -> Option<PathBuf> {
     let val = std::env::var_os(key)?;
     if val.is_empty() {
