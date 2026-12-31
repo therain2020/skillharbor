@@ -252,9 +252,7 @@ fn parse_permissions(value: Option<&serde_json::Value>) -> Result<Permissions> {
     })
 }
 
-fn parse_environment(
-    obj: &serde_json::Map<String, serde_json::Value>,
-) -> Result<EnvironmentSpec> {
+fn parse_environment(obj: &serde_json::Map<String, serde_json::Value>) -> Result<EnvironmentSpec> {
     let env_obj = obj.get("environment").and_then(|v| v.as_object());
     let runtime = opt_string(obj, "runtime")?
         .or_else(|| env_obj.and_then(|m| opt_string(m, "runtime").ok().flatten()));

@@ -31,9 +31,8 @@ impl SetupMcpOptions {
         harbor_bin: Option<PathBuf>,
         github_host: Option<String>,
     ) -> Self {
-        let bin = harbor_bin.unwrap_or_else(|| {
-            std::env::current_exe().unwrap_or_else(|_| PathBuf::from("harbor"))
-        });
+        let bin = harbor_bin
+            .unwrap_or_else(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from("harbor")));
         let host = github_host
             .or_else(|| std::env::var("HARBOR_GITHUB_HOST").ok())
             .map(|s| s.trim().to_string())
@@ -53,7 +52,10 @@ impl SetupMcpOptions {
 fn build_env_map(opts: &SetupMcpOptions) -> Map<String, Value> {
     let mut env_map = Map::new();
     if let Some(ref host) = opts.github_host {
-        env_map.insert("HARBOR_GITHUB_HOST".to_string(), Value::String(host.clone()));
+        env_map.insert(
+            "HARBOR_GITHUB_HOST".to_string(),
+            Value::String(host.clone()),
+        );
     }
     if let Ok(mode) = std::env::var("HARBOR_NETWORK_MODE") {
         let trimmed = mode.trim();
@@ -100,7 +102,10 @@ fn read_json_object(path: &Path) -> Result<Map<String, Value>, String> {
         .map_err(|e| format!("invalid JSON in {}: {e}", path.display()))?;
     match parsed {
         Value::Object(map) => Ok(map),
-        _ => Err(format!("expected JSON object at root of {}", path.display())),
+        _ => Err(format!(
+            "expected JSON object at root of {}",
+            path.display()
+        )),
     }
 }
 

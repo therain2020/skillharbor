@@ -28,9 +28,7 @@ pub fn resolve_auto_sync_ttl_secs() -> u64 {
             if trimmed.is_empty() {
                 DEFAULT_AUTO_SYNC_TTL_SECS
             } else {
-                trimmed
-                    .parse::<u64>()
-                    .unwrap_or(DEFAULT_AUTO_SYNC_TTL_SECS)
+                trimmed.parse::<u64>().unwrap_or(DEFAULT_AUTO_SYNC_TTL_SECS)
             }
         }
         Err(_) => DEFAULT_AUTO_SYNC_TTL_SECS,

@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use skillharbor_catalog::catalog::{infer_tier, load_manifest, tier_badge, CatalogEntry, INDEX_DIR};
+use skillharbor_catalog::catalog::{
+    infer_tier, load_manifest, tier_badge, CatalogEntry, INDEX_DIR,
+};
 use skillharbor_core::env::EnvironmentSpec;
 use skillharbor_core::now_unix;
 
@@ -428,7 +430,10 @@ mod tests {
 
         let after = build_static_index(repo.path()).unwrap();
         assert_eq!(after.docs.len(), 2);
-        assert!(after.docs.iter().all(|d| d.name != "weekly-report--team-alpha"));
+        assert!(after
+            .docs
+            .iter()
+            .all(|d| d.name != "weekly-report--team-alpha"));
     }
 
     #[test]
@@ -456,7 +461,7 @@ mod tests {
             revoked_reason: None,
         };
 
-        let entries = vec![
+        let entries = [
             mk_entry(
                 "alpha--local",
                 "local-src",
@@ -489,9 +494,7 @@ mod tests {
 
         // Query a token that matches every doc identically; override doc_len to guarantee equal BM25 scores.
         let mut uniform = index.clone();
-        for len in &mut uniform.doc_len {
-            *len = 10;
-        }
+        uniform.doc_len.fill(10);
         uniform.avg_dl = 10.0;
 
         let hits = search_static(&uniform, "weekly", 10);

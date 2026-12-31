@@ -274,7 +274,8 @@ pub fn plan_sync(cfg: &SourceConfig, opts: &SyncOptions) -> Result<SyncPlan, Cat
                 Some(ex)
                     if ex.content_hash == skill.content_hash
                         && (ex.path == expected_manifest_path(name, src_restricted)
-                            || ex.path == expected_variant_path(&src.name, name, src_restricted))
+                            || ex.path
+                                == expected_variant_path(&src.name, name, src_restricted))
                         && canonical_visibility(&ex.visibility) == src_visibility =>
                 {
                     changes.push(SkillChange {
@@ -885,8 +886,8 @@ fn existing_by_source(
         }
         let source_map = map.entry(e.source.clone()).or_default();
         if is_variant_path(&e.path) {
-            let canonical = variant_canonical_skill_name(&e.path, &e.source)
-                .unwrap_or_else(|| e.name.clone());
+            let canonical =
+                variant_canonical_skill_name(&e.path, &e.source).unwrap_or_else(|| e.name.clone());
             source_map
                 .entry(canonical.clone())
                 .or_insert(ExistingSkill {
@@ -1432,7 +1433,9 @@ fn resolve_github_commit(
             .map(str::trim)
             .filter(|s| is_hex_sha(s))
             .map(str::to_string)
-            .ok_or_else(|| CatalogError::Http(format!("github api {location}@{branch}: missing sha")))
+            .ok_or_else(|| {
+                CatalogError::Http(format!("github api {location}@{branch}: missing sha"))
+            })
     })();
 
     match api_attempt {
@@ -1441,11 +1444,7 @@ fn resolve_github_commit(
     }
 }
 
-fn clone_via_git_fallback(
-    location: &str,
-    branch: &str,
-    dest: &Path,
-) -> Option<PathBuf> {
+fn clone_via_git_fallback(location: &str, branch: &str, dest: &Path) -> Option<PathBuf> {
     let web_base = skillharbor_core::github::github_web_base(None);
     let repo_url = format!("{web_base}/{location}.git");
     let clone_dir = dest.join("git-checkout");
@@ -1631,7 +1630,11 @@ fn expected_variant_path(source: &str, name: &str, restricted: bool) -> String {
     }
 }
 
-fn remove_variant_artifacts(repo_root: &Path, source: &str, name: &str) -> Result<(), CatalogError> {
+fn remove_variant_artifacts(
+    repo_root: &Path,
+    source: &str,
+    name: &str,
+) -> Result<(), CatalogError> {
     let dir = repo_root.join(format!("{VARIANTS_DIR}/{source}--{name}"));
     let ptr = repo_root.join(format!("{VARIANTS_DIR}/{source}--{name}.json"));
     remove_dir_if_exists(&dir)?;
@@ -1701,7 +1704,12 @@ fn resolve_meta_source(meta: &SkillMeta, cfg: &SourceConfig) -> (String, Option<
 }
 
 fn revoked_matches_entry(rev: &crate::catalog::RevokedEntry, entry: &CatalogEntry) -> bool {
-    if let Some(rev_src) = rev.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(rev_src) = rev
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         if entry.source != rev_src {
             return false;
         }

@@ -335,7 +335,11 @@ fn install_docx_lists_and_restricted_errors() {
     assert!(env.cfg.root.join(".claude/skills/docx/SKILL.md").is_file());
     assert!(env.cfg.root.join(".agents/skills/docx/SKILL.md").is_file());
     assert!(env.cfg.root.join(".github/skills/docx/SKILL.md").is_file());
-    assert!(env.cfg.root.join(".opencode/skills/docx/SKILL.md").is_file());
+    assert!(env
+        .cfg
+        .root
+        .join(".opencode/skills/docx/SKILL.md")
+        .is_file());
     assert!(env.cfg.root.join("skills-lock.json").is_file());
 
     let lock = list_installed(&env.cfg.root).unwrap();
@@ -501,10 +505,9 @@ fn setup_mcp_configs_merges_vscode_copilot_and_opencode_without_clobbering() {
         "ghe.corp.internal"
     );
 
-    let oc_json: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(env.cfg.root.join("opencode.json")).unwrap(),
-    )
-    .unwrap();
+    let oc_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(env.cfg.root.join("opencode.json")).unwrap())
+            .unwrap();
     assert!(oc_json["mcp"]["other"].is_object());
     assert_eq!(oc_json["mcp"]["skillharbor"]["enabled"], true);
     assert_eq!(
@@ -710,10 +713,7 @@ fn install_smart_default_agent_and_explicit_all() {
 #[test]
 fn load_and_install_variant_entry_path_without_overwriting_primary() {
     let env = temp_cfg();
-    let variant_dir = env
-        .cfg
-        .catalog_repo
-        .join("catalog/_variants/team-a--docx");
+    let variant_dir = env.cfg.catalog_repo.join("catalog/_variants/team-a--docx");
     std::fs::create_dir_all(&variant_dir).unwrap();
     std::fs::write(
         variant_dir.join("SKILL.md"),
@@ -748,13 +748,15 @@ fn load_and_install_variant_entry_path_without_overwriting_primary() {
     ops::op_install(&env.cfg, "docx", None, None).unwrap();
     let installed_variant = ops::op_install(&env.cfg, "team-a--docx", None, None).unwrap();
     assert_eq!(installed_variant["name"], "team-a--docx");
-    assert_eq!(installed_variant["source"], "catalog/_variants/team-a--docx");
+    assert_eq!(
+        installed_variant["source"],
+        "catalog/_variants/team-a--docx"
+    );
 
     let primary_md =
         std::fs::read_to_string(env.cfg.root.join(".github/skills/docx/SKILL.md")).unwrap();
     let variant_md =
-        std::fs::read_to_string(env.cfg.root.join(".github/skills/team-a--docx/SKILL.md"))
-            .unwrap();
+        std::fs::read_to_string(env.cfg.root.join(".github/skills/team-a--docx/SKILL.md")).unwrap();
     assert!(primary_md.contains("create and edit Microsoft Word documents with styles"));
     assert!(variant_md.contains("Custom variant body."));
 
@@ -782,7 +784,10 @@ fn catalog_refresher_skips_non_git_respects_ttl_zero_and_pulls_bare_repo() {
     run_git(&["symbolic-ref", "HEAD", "refs/heads/main"], &bare);
 
     let seed = td.path().join("seed");
-    run_git(&["clone", bare.to_str().unwrap(), seed.to_str().unwrap()], td.path());
+    run_git(
+        &["clone", bare.to_str().unwrap(), seed.to_str().unwrap()],
+        td.path(),
+    );
     run_git(&["config", "user.name", "Test"], &seed);
     run_git(&["config", "user.email", "test@example.com"], &seed);
     std::fs::create_dir_all(seed.join("catalog/_index")).unwrap();
@@ -800,7 +805,10 @@ fn catalog_refresher_skips_non_git_respects_ttl_zero_and_pulls_bare_repo() {
     run_git(&["push", "-u", "origin", "main"], &seed);
 
     let client = td.path().join("client");
-    run_git(&["clone", bare.to_str().unwrap(), client.to_str().unwrap()], td.path());
+    run_git(
+        &["clone", bare.to_str().unwrap(), client.to_str().unwrap()],
+        td.path(),
+    );
 
     assert_eq!(
         CatalogRefresher::new(client.clone(), None, 0).refresh_if_due(),
@@ -832,7 +840,13 @@ fn catalog_refresher_skips_non_git_respects_ttl_zero_and_pulls_bare_repo() {
     .unwrap();
     run_git(&["add", "."], &seed);
     run_git(
-        &["-c", "commit.gpgsign=false", "commit", "-m", "revoke bad-skill"],
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "revoke bad-skill",
+        ],
         &seed,
     );
     run_git(&["push", "origin", "main"], &seed);
@@ -846,14 +860,21 @@ fn catalog_refresher_skips_non_git_respects_ttl_zero_and_pulls_bare_repo() {
     assert!(std::fs::read_to_string(client.join("revoked.json"))
         .unwrap()
         .contains("bad-skill"));
-    assert!(std::fs::read_to_string(client.join("catalog/_index/manifest.json"))
-        .unwrap()
-        .contains("\"generated_at\":2"));
+    assert!(
+        std::fs::read_to_string(client.join("catalog/_index/manifest.json"))
+            .unwrap()
+            .contains("\"generated_at\":2")
+    );
     assert_eq!(refresher.refresh_if_due(), RefreshOutcome::SkippedThrottled);
 
     let broken_remote = td.path().join("does-not-exist.git");
     run_git(
-        &["remote", "set-url", "origin", broken_remote.to_str().unwrap()],
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            broken_remote.to_str().unwrap(),
+        ],
         &client,
     );
     let offline_refresher = CatalogRefresher::new(client, None, 1800);

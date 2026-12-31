@@ -20,9 +20,7 @@ use skillharbor_install::{
 use skillharbor_site::index::{StaticIndex, SEARCH_INDEX_FILE};
 use skillharbor_site::{search_static, tokenize};
 
-use crate::adopt::{
-    adopted_repo_dir, count_unmanaged_host_skills, HOST_CONTEXT_WARN_THRESHOLD,
-};
+use crate::adopt::{adopted_repo_dir, count_unmanaged_host_skills, HOST_CONTEXT_WARN_THRESHOLD};
 use crate::ServerConfig;
 
 const SEARCH_TOKEN_BUDGET: usize = 300;
@@ -61,14 +59,10 @@ pub fn detect_default_agent(root: &Path) -> Agent {
     {
         matched.push(Agent::Copilot);
     }
-    if root.join("opencode.json").is_file()
-        || root.join(".opencode").join("skills").is_dir()
-    {
+    if root.join("opencode.json").is_file() || root.join(".opencode").join("skills").is_dir() {
         matched.push(Agent::OpenCode);
     }
-    if root.join(".mcp.json").is_file()
-        || root.join(".claude").join("skills").is_dir()
-    {
+    if root.join(".mcp.json").is_file() || root.join(".claude").join("skills").is_dir() {
         matched.push(Agent::Claude);
     }
     if root.join(".agents").join("skills").is_dir() {
@@ -278,9 +272,7 @@ pub fn op_search_with_tier(
                     return None;
                 }
             }
-            let badge = hit
-                .badge
-                .unwrap_or_else(|| tier_badge(&tier).to_string());
+            let badge = hit.badge.unwrap_or_else(|| tier_badge(&tier).to_string());
             Some(json!({
                 "name": hit.name,
                 "description": truncate_chars(&hit.description, RESULT_DESC_LIMIT),

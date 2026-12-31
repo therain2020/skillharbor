@@ -642,7 +642,15 @@ pub fn run() -> ExitCode {
             include_global,
             dry_run,
             json,
-        } => cmd_adopt(root, home, agent.into(), keep, include_global, dry_run, json),
+        } => cmd_adopt(
+            root,
+            home,
+            agent.into(),
+            keep,
+            include_global,
+            dry_run,
+            json,
+        ),
         Cmd::Timeline {
             subject,
             limit,
@@ -803,7 +811,10 @@ fn cmd_verify_lock(repo: Option<PathBuf>, root: Option<PathBuf>, json: bool) -> 
             blocked += 1;
         } else if let Ok(actual) = hash_directory(&abs) {
             if actual != entry.content_hash {
-                issues.push(format!("hash_mismatch: expected {}, got {actual}", entry.content_hash));
+                issues.push(format!(
+                    "hash_mismatch: expected {}, got {actual}",
+                    entry.content_hash
+                ));
                 blocked += 1;
             }
         }
@@ -822,7 +833,10 @@ fn cmd_verify_lock(repo: Option<PathBuf>, root: Option<PathBuf>, json: bool) -> 
         }
         let status = if issues.iter().any(|i| i.starts_with("revoked")) {
             "revoked"
-        } else if issues.iter().any(|i| i.starts_with("hash_mismatch") || i == "missing_dir") {
+        } else if issues
+            .iter()
+            .any(|i| i.starts_with("hash_mismatch") || i == "missing_dir")
+        {
             "tampered"
         } else if !issues.is_empty() {
             "warning"
@@ -842,16 +856,25 @@ fn cmd_verify_lock(repo: Option<PathBuf>, root: Option<PathBuf>, json: bool) -> 
             "blocked": blocked,
             "skills": reports,
         });
-        println!("{}", serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
     } else if reports.is_empty() {
         println!("no installed skills to verify");
     } else {
         for r in &reports {
             let name = r["name"].as_str().unwrap_or("");
             let status = r["status"].as_str().unwrap_or("ok");
-            let issues = r["issues"].as_array().map(|a| {
-                a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("; ")
-            }).unwrap_or_default();
+            let issues = r["issues"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+                .unwrap_or_default();
             if issues.is_empty() {
                 println!("[{status}] {name}");
             } else {
@@ -860,7 +883,9 @@ fn cmd_verify_lock(repo: Option<PathBuf>, root: Option<PathBuf>, json: bool) -> 
         }
     }
     if blocked > 0 {
-        return Err(format!("{blocked} skill verification blocker(s) found (revoked or tampered)"));
+        return Err(format!(
+            "{blocked} skill verification blocker(s) found (revoked or tampered)"
+        ));
     }
     Ok(())
 }

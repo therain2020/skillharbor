@@ -26,7 +26,16 @@ const ZERO_DOC_PROMPT_ZH: &str = "请到内网 GitHub 检索 skillharbor 仓库�
 
 const BRAND_MARK_SVG: &str = r##"<svg class="brand-mark" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><rect x="2" y="2" width="11" height="11" rx="3.5" fill="#4285F4"/><rect x="15" y="2" width="11" height="11" rx="3.5" fill="#34A853"/><rect x="2" y="15" width="11" height="11" rx="3.5" fill="#FBBC04"/><rect x="15" y="15" width="11" height="11" rx="3.5" fill="#EA4335"/></svg>"##;
 
-const DEFAULT_SCENARIOS: &[(&str, &str, &str, &str, &str, &[&str])] = &[
+type DefaultScenarioDef = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
+const DEFAULT_SCENARIOS: &[DefaultScenarioDef] = &[
     (
         "weekly-report",
         "Docs & Reports",
@@ -34,7 +43,15 @@ const DEFAULT_SCENARIOS: &[(&str, &str, &str, &str, &str, &[&str])] = &[
         "Draft status reports, technical specs, and Word/PDF documents",
         "撰写周报、技术规格文档及 Word/PDF 材料",
         &[
-            "周报", "写周报", "文档", "weekly", "report", "doc", "docx", "pdf", "summary",
+            "周报",
+            "写周报",
+            "文档",
+            "weekly",
+            "report",
+            "doc",
+            "docx",
+            "pdf",
+            "summary",
         ],
     ),
     (
@@ -248,14 +265,16 @@ fn default_scenario_zh(id: &str) -> Option<(&'static str, &'static str)> {
 fn default_scenarios() -> Vec<Scenario> {
     DEFAULT_SCENARIOS
         .iter()
-        .map(|(id, name, name_zh, description, desc_zh, keywords)| Scenario {
-            id: (*id).to_string(),
-            name: (*name).to_string(),
-            name_zh: Some((*name_zh).to_string()),
-            keywords: keywords.iter().map(|k| (*k).to_string()).collect(),
-            description: Some((*description).to_string()),
-            description_zh: Some((*desc_zh).to_string()),
-        })
+        .map(
+            |(id, name, name_zh, description, desc_zh, keywords)| Scenario {
+                id: (*id).to_string(),
+                name: (*name).to_string(),
+                name_zh: Some((*name_zh).to_string()),
+                keywords: keywords.iter().map(|k| (*k).to_string()).collect(),
+                description: Some((*description).to_string()),
+                description_zh: Some((*desc_zh).to_string()),
+            },
+        )
         .collect()
 }
 
@@ -361,8 +380,7 @@ fn parse_scenario(value: &Value, index: usize) -> Option<Scenario> {
     };
     let fallback_zh = default_scenario_zh(&id);
     let name_zh = name_zh_parsed.or_else(|| fallback_zh.map(|(n, _)| n.to_string()));
-    let description_zh =
-        description_zh_parsed.or_else(|| fallback_zh.map(|(_, d)| d.to_string()));
+    let description_zh = description_zh_parsed.or_else(|| fallback_zh.map(|(_, d)| d.to_string()));
     Some(Scenario {
         id,
         name,

@@ -153,7 +153,11 @@ fn validate_source(mut entry: SourceEntry) -> Result<SourceEntry, CatalogError> 
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
 
-    entry.tier = match entry.tier.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+    entry.tier = match entry
+        .tier
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+    {
         Some(raw) => Some(normalize_source_tier(&raw)?),
         None => None,
     };

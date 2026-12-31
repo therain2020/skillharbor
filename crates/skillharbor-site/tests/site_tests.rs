@@ -409,7 +409,9 @@ fn build_site_includes_bilingual_toggle_i18n_and_prompts() {
     assert!(index_html.contains("data-i18n=\"footer_principles\""));
     assert!(index_html.contains("data-name-en=\"Docs &amp; Reports\""));
     assert!(index_html.contains("data-name-zh=\"写周报与文档\""));
-    assert!(index_html.contains("data-prompt-en=\"Search our GitHub for the skillharbor repository"));
+    assert!(
+        index_html.contains("data-prompt-en=\"Search our GitHub for the skillharbor repository")
+    );
     assert!(index_html.contains("data-prompt-zh=\"请到内网 GitHub 检索 skillharbor 仓库"));
     assert!(index_html.contains("id=\"stat-pill\""));
     assert!(index_html.contains("id=\"footer-stats\""));
@@ -435,7 +437,9 @@ fn build_site_renders_clone_free_remote_bootstrap_commands() {
     assert!(unbound_html.contains("curl.exe -fsSL \"https://&lt;ghe-host&gt;/&lt;org&gt;/skillharbor/raw/main/scripts/bootstrap.ps1\""));
     assert!(unbound_html.contains("$env:TEMP\\skillharbor-bootstrap.ps1"));
     assert!(unbound_html.contains("powershell -ExecutionPolicy Bypass -File"));
-    assert!(unbound_html.contains("-HostName \"&lt;ghe-host&gt;\" -Repo \"&lt;org&gt;/skillharbor\" -Agent copilot -Adopt"));
+    assert!(unbound_html.contains(
+        "-HostName \"&lt;ghe-host&gt;\" -Repo \"&lt;org&gt;/skillharbor\" -Agent copilot -Adopt"
+    ));
     assert!(unbound_html.contains("curl -fsSL \"https://&lt;ghe-host&gt;/&lt;org&gt;/skillharbor/raw/main/scripts/bootstrap.sh\" | HARBOR_GITHUB_HOST=\"&lt;ghe-host&gt;\" bash -s -- --repo \"&lt;org&gt;/skillharbor\" --agent opencode --adopt"));
     assert!(unbound_html.contains("export HTTPS_PROXY="));
     assert!(unbound_html.contains("export HARBOR_NETWORK_MODE=proxy-whitelist"));
@@ -452,10 +456,16 @@ fn build_site_renders_clone_free_remote_bootstrap_commands() {
     let site_out = tempfile::tempdir().unwrap();
     build_site(site_bound.path(), site_out.path()).unwrap();
     let site_html = fs::read_to_string(site_out.path().join("index.html")).unwrap();
-    assert!(site_html.contains("https://ghe.corp.example/platform/skillharbor/issues/new?template=skill-gap.yml"));
-    assert!(site_html.contains("https://ghe.corp.example/platform/skillharbor/raw/main/scripts/bootstrap.ps1"));
-    assert!(site_html.contains("https://ghe.corp.example/platform/skillharbor/raw/main/scripts/bootstrap.sh"));
-    assert!(site_html.contains("-HostName \"ghe.corp.example\" -Repo \"platform/skillharbor\" -Agent copilot -Adopt"));
+    assert!(site_html.contains(
+        "https://ghe.corp.example/platform/skillharbor/issues/new?template=skill-gap.yml"
+    ));
+    assert!(site_html
+        .contains("https://ghe.corp.example/platform/skillharbor/raw/main/scripts/bootstrap.ps1"));
+    assert!(site_html
+        .contains("https://ghe.corp.example/platform/skillharbor/raw/main/scripts/bootstrap.sh"));
+    assert!(site_html.contains(
+        "-HostName \"ghe.corp.example\" -Repo \"platform/skillharbor\" -Agent copilot -Adopt"
+    ));
     assert!(site_html.contains("HARBOR_GITHUB_HOST=\"ghe.corp.example\" bash -s -- --repo \"platform/skillharbor\" --agent opencode --adopt"));
     assert!(site_html.contains("export HARBOR_GITHUB_HOST=\"ghe.corp.example\""));
 
@@ -468,10 +478,13 @@ fn build_site_renders_clone_free_remote_bootstrap_commands() {
     let git_out = tempfile::tempdir().unwrap();
     build_site(git_bound.path(), git_out.path()).unwrap();
     let git_html = fs::read_to_string(git_out.path().join("index.html")).unwrap();
-    assert!(git_html.contains("https://git.corp.local/eng/toolkit/issues/new?template=skill-gap.yml"));
+    assert!(
+        git_html.contains("https://git.corp.local/eng/toolkit/issues/new?template=skill-gap.yml")
+    );
     assert!(git_html.contains("https://git.corp.local/eng/toolkit/raw/main/scripts/bootstrap.ps1"));
     assert!(git_html.contains("https://git.corp.local/eng/toolkit/raw/main/scripts/bootstrap.sh"));
-    assert!(git_html.contains("-HostName \"git.corp.local\" -Repo \"eng/toolkit\" -Agent copilot -Adopt"));
+    assert!(git_html
+        .contains("-HostName \"git.corp.local\" -Repo \"eng/toolkit\" -Agent copilot -Adopt"));
 }
 
 #[test]

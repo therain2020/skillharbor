@@ -120,7 +120,12 @@ pub fn check_compatibility(spec: &EnvironmentSpec, host: &HostEnvironment) -> Co
         }
     }
 
-    if let Some(rt) = spec.runtime.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(rt) = spec
+        .runtime
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         match rt.to_ascii_lowercase().as_str() {
             "prompt-only" | "prompt" | "none" => {}
             "python" | "python3" => {
@@ -139,15 +144,18 @@ pub fn check_compatibility(spec: &EnvironmentSpec, host: &HostEnvironment) -> Co
             }
             other => {
                 if !has_executable(other) {
-                    warnings.push(format!(
-                        "declared runtime `{other}` was not found on PATH"
-                    ));
+                    warnings.push(format!("declared runtime `{other}` was not found on PATH"));
                 }
             }
         }
     }
 
-    if let Some(net) = spec.network.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(net) = spec
+        .network
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let needed = network_rank(net);
         let available = network_rank(&host.network_mode);
         if needed > available {

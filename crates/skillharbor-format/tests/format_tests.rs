@@ -952,8 +952,7 @@ fn normalize_preserves_environment_runtime_network_and_os() {
     assert_eq!(skill.environment.network.as_deref(), Some("internet"));
     assert_eq!(skill.environment.os, vec!["linux", "windows"]);
 
-    let reparsed =
-        skillharbor_core::manifest::SkillManifest::parse_str(&res.markdown).unwrap();
+    let reparsed = skillharbor_core::manifest::SkillManifest::parse_str(&res.markdown).unwrap();
     assert_eq!(reparsed.environment.runtime.as_deref(), Some("python3"));
     assert_eq!(reparsed.environment.network.as_deref(), Some("internet"));
     assert_eq!(reparsed.environment.os, vec!["linux", "windows"]);

@@ -1044,12 +1044,13 @@ fn multitier_same_name_skills_coexist_in_manifest_and_static_index() {
     .unwrap();
     apply_sync(&cfg, &plan2, &opts).unwrap();
     let m1 = load_manifest(repo.path()).unwrap();
-    assert!(!m1
-        .entries
-        .iter()
-        .find(|e| e.name == "weekly-report")
-        .unwrap()
-        .revoked);
+    assert!(
+        !m1.entries
+            .iter()
+            .find(|e| e.name == "weekly-report")
+            .unwrap()
+            .revoked
+    );
     let team_rev1 = m1
         .entries
         .iter()
@@ -1073,12 +1074,13 @@ fn multitier_same_name_skills_coexist_in_manifest_and_static_index() {
     .unwrap();
     apply_sync(&cfg, &plan2, &opts).unwrap();
     let m2 = load_manifest(repo.path()).unwrap();
-    assert!(!m2
-        .entries
-        .iter()
-        .find(|e| e.name == "weekly-report")
-        .unwrap()
-        .revoked);
+    assert!(
+        !m2.entries
+            .iter()
+            .find(|e| e.name == "weekly-report")
+            .unwrap()
+            .revoked
+    );
     let team_rev2 = m2
         .entries
         .iter()

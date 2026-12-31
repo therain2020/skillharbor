@@ -152,7 +152,10 @@ fn redacts_common_secret_shapes() {
 fn resolves_ghe_hosts_and_tarball_urls() {
     use skillharbor_core::github::{github_api_base, github_raw_base, github_tarball_url};
 
-    assert_eq!(github_api_base(Some("github.com")), "https://api.github.com");
+    assert_eq!(
+        github_api_base(Some("github.com")),
+        "https://api.github.com"
+    );
     assert_eq!(
         github_api_base(Some("github.internal.corp")),
         "https://github.internal.corp/api/v3"

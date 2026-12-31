@@ -53,8 +53,8 @@ pub fn github_api_base(host: Option<&str>) -> String {
         }
         return format!("{base}/api/v3");
     }
-    if let Some(url) = non_empty_env("HARBOR_GITHUB_API_URL")
-        .or_else(|| non_empty_env("GITHUB_API_URL"))
+    if let Some(url) =
+        non_empty_env("HARBOR_GITHUB_API_URL").or_else(|| non_empty_env("GITHUB_API_URL"))
     {
         return url.trim_end_matches('/').to_string();
     }
