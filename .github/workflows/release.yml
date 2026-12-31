@@ -43,11 +43,14 @@ jobs:
         shell: bash
         run: |
           if [ -n "${{ matrix.target }}" ]; then
+            if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
+              export CC_x86_64_unknown_linux_musl=musl-gcc
+            fi
             cargo build --release -p skillharbor --target "${{ matrix.target }}"
           else
             cargo build --release -p skillharbor
           fi
-      - name: Stage asset and SHA256 checksum
+      - name: Stage asset, verify binary, and generate SHA256 checksum
         shell: bash
         run: |
           if [ -n "${{ matrix.target }}" ]; then
@@ -58,6 +61,10 @@ jobs:
             BIN="target/release/harbor.exe"
           fi
           cp "$BIN" "${{ matrix.asset }}"
+          "./${{ matrix.asset }}" --version
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            file "${{ matrix.asset }}"
+          fi
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256"
           else
@@ -65,11 +72,56 @@ jobs:
           fi
           ls -l "${{ matrix.asset }}" "${{ matrix.asset }}.sha256"
           cat "${{ matrix.asset }}.sha256"
-      - name: Upload to GitHub Release
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}
+            ${{ matrix.asset }}.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Verify release assets
+        shell: bash
+        run: |
+          for asset in \
+            harbor-linux-x64 \
+            harbor-linux-x64.sha256 \
+            harbor-macos-x64 \
+            harbor-macos-x64.sha256 \
+            harbor-windows-x64.exe \
+            harbor-windows-x64.exe.sha256; do
+            test -f "release-assets/$asset"
+          done
+          ls -lh release-assets
+      - name: Publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
-          gh release upload "$TAG" "${{ matrix.asset }}" "${{ matrix.asset }}.sha256" --clobber
+          NOTES="docs/RELEASE_NOTES_${TAG}.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ -f "$NOTES" ]; then
+              gh release edit "$TAG" --title "skillharbor $TAG" --notes-file "$NOTES"
+            fi
+          elif [ -f "$NOTES" ]; then
+            gh release create "$TAG" --title "skillharbor $TAG" --notes-file "$NOTES"
+          else
+            gh release create "$TAG" --title "skillharbor $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" release-assets/* --clobber

@@ -1,7 +1,7 @@
 ---
 name: skill-ops
 description: Operate the skillharbor MCP server to discover, verify, load on demand, adopt local skills, and execute Enterprise Agent Skills across VS Code Copilot, GCP OpenCode, and proxy-restricted Linux OpenCode.
-version: 1.0.0
+version: 1.1.0
 license: MIT
 runtime: prompt-only
 network: offline

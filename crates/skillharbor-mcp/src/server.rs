@@ -131,7 +131,6 @@ impl HarborServer {
 
 #[tool_handler(
     name = "skillharbor",
-    version = "1.0.0",
     instructions = "Enterprise intranet skillharbor: search metadata first (<=300 tokens), show trust badges ([Corp-Audited]/[Dept-Audited]/[Team-Local]), load only 1 matched skill body, execute prompt-only skills directly without installing to prevent host context bloat, and report gaps cleanly."
 )]
 impl ServerHandler for HarborServer {}
