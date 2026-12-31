@@ -289,15 +289,33 @@ fn conflicts_recommendation_and_variants() {
     assert!(repo.path().join(&variant_paths[0]).is_dir());
 
     let manifest = load_manifest(repo.path()).unwrap();
-    assert_eq!(manifest.entries.len(), 3);
+    assert_eq!(manifest.entries.len(), 4);
     let shared = manifest
         .entries
         .iter()
         .find(|e| e.name == "shared")
         .unwrap();
     assert_eq!(shared.source, "first");
+    assert_eq!(shared.path, "catalog/shared");
+    assert_eq!(shared.tier.as_deref(), Some("team"));
+    let shared_variant = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "shared--second")
+        .unwrap();
+    assert_eq!(shared_variant.source, "second");
+    assert_eq!(shared_variant.path, "catalog/_variants/second--shared");
+    assert_eq!(shared_variant.tier.as_deref(), Some("team"));
+    assert_eq!(shared_variant.visibility, "org");
     assert!(repo.path().join("catalog/only-a/meta.json").is_file());
     assert!(repo.path().join("catalog/only-b/meta.json").is_file());
+
+    let plan2 = plan_sync(&cfg, &opts).unwrap();
+    assert!(
+        plan2.changes.iter().all(|c| c.kind == "unchanged"),
+        "expected idempotent plan after conflict sync, got: {:?}",
+        plan2.changes
+    );
 }
 
 #[test]
@@ -759,10 +777,32 @@ fn restricted_conflict_winner_and_variant() {
         &vec!["catalog/_variants/open--shared".to_string()]
     );
     let manifest = load_manifest(repo.path()).unwrap();
-    assert_eq!(manifest.entries.len(), 1);
-    assert_eq!(manifest.entries[0].name, "shared");
-    assert_eq!(manifest.entries[0].path, "catalog/_restricted/shared.json");
-    assert_eq!(manifest.entries[0].visibility, "restricted");
+    assert_eq!(manifest.entries.len(), 2);
+    let winner = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "shared")
+        .unwrap();
+    assert_eq!(winner.source, "secret-team");
+    assert_eq!(winner.path, "catalog/_restricted/shared.json");
+    assert_eq!(winner.visibility, "restricted");
+    assert_eq!(winner.tier.as_deref(), Some("team"));
+    let open_variant = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "shared--open")
+        .unwrap();
+    assert_eq!(open_variant.source, "open");
+    assert_eq!(open_variant.path, "catalog/_variants/open--shared");
+    assert_eq!(open_variant.visibility, "org");
+    assert_eq!(open_variant.tier.as_deref(), Some("team"));
+
+    let plan2 = plan_sync(&cfg, &opts).unwrap();
+    assert!(
+        plan2.changes.iter().all(|c| c.kind == "unchanged"),
+        "expected idempotent plan after restricted conflict sync, got: {:?}",
+        plan2.changes
+    );
 }
 
 #[test]
@@ -819,6 +859,35 @@ fn restricted_variant_is_pointer_only() {
         variant_paths,
         &vec!["catalog/_variants/secret-team--shared.json".to_string()]
     );
+
+    let manifest = load_manifest(repo.path()).unwrap();
+    assert_eq!(manifest.entries.len(), 2);
+    let open_entry = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "shared")
+        .unwrap();
+    assert_eq!(open_entry.source, "open");
+    assert_eq!(open_entry.path, "catalog/shared");
+    assert_eq!(open_entry.visibility, "org");
+    let secret_variant = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "shared--secret-team")
+        .unwrap();
+    assert_eq!(secret_variant.source, "secret-team");
+    assert_eq!(
+        secret_variant.path,
+        "catalog/_variants/secret-team--shared.json"
+    );
+    assert_eq!(secret_variant.visibility, "restricted");
+
+    let plan2 = plan_sync(&cfg, &opts).unwrap();
+    assert!(
+        plan2.changes.iter().all(|c| c.kind == "unchanged"),
+        "expected idempotent plan after restricted variant sync, got: {:?}",
+        plan2.changes
+    );
 }
 
 #[test]
@@ -853,4 +922,189 @@ fn overrides_change_recommended_source() {
         .path()
         .join("catalog/_variants/first--shared/SKILL.md")
         .is_file());
+}
+
+#[test]
+fn multitier_same_name_skills_coexist_in_manifest_and_static_index() {
+    let repo = TempDir::new().unwrap();
+    let corp_src = TempDir::new().unwrap();
+    let team_src = TempDir::new().unwrap();
+    let secret_dept_src = TempDir::new().unwrap();
+
+    write_body_skill(
+        corp_src.path(),
+        "weekly-report",
+        "weekly-report",
+        "Company-wide weekly report template",
+        "CORP BODY MARKER",
+    );
+    write_body_skill(
+        team_src.path(),
+        "weekly-report",
+        "weekly-report",
+        "Team alpha weekly report workflow",
+        "TEAM ALPHA BODY MARKER",
+    );
+    write_body_skill(
+        secret_dept_src.path(),
+        "weekly-report",
+        "weekly-report",
+        "Confidential dept weekly report",
+        "TOP SECRET BODY MARKER",
+    );
+
+    let cfg = cfg_with(vec![
+        SourceEntry {
+            tier: Some("corp".to_string()),
+            ..dir_source("corp-base", corp_src.path())
+        },
+        SourceEntry {
+            tier: Some("team".to_string()),
+            ..dir_source("team-alpha", team_src.path())
+        },
+        SourceEntry {
+            tier: Some("dept".to_string()),
+            ..restricted_source("secret-dept", secret_dept_src.path())
+        },
+    ]);
+    let opts = SyncOptions::new(repo.path().to_path_buf());
+
+    let plan = plan_sync(&cfg, &opts).unwrap();
+    assert_eq!(plan.conflicts.len(), 1);
+    assert_eq!(plan.conflicts[0].name, "weekly-report");
+    assert_eq!(plan.conflicts[0].recommended.as_deref(), Some("corp-base"));
+    apply_sync(&cfg, &plan, &opts).unwrap();
+
+    let manifest = load_manifest(repo.path()).unwrap();
+    assert_eq!(manifest.entries.len(), 3);
+
+    let corp = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "weekly-report")
+        .unwrap();
+    assert_eq!(corp.source, "corp-base");
+    assert_eq!(corp.tier.as_deref(), Some("corp"));
+    assert_eq!(corp.path, "catalog/weekly-report");
+    assert_eq!(corp.visibility, "org");
+    assert!(!corp.revoked);
+
+    let team = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "weekly-report--team-alpha")
+        .unwrap();
+    assert_eq!(team.source, "team-alpha");
+    assert_eq!(team.tier.as_deref(), Some("team"));
+    assert_eq!(team.path, "catalog/_variants/team-alpha--weekly-report");
+    assert_eq!(team.visibility, "org");
+    assert!(!team.revoked);
+    let team_md = fs::read_to_string(repo.path().join(&team.path).join("SKILL.md")).unwrap();
+    assert!(team_md.contains("TEAM ALPHA BODY MARKER"));
+
+    let secret = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "weekly-report--secret-dept")
+        .unwrap();
+    assert_eq!(secret.source, "secret-dept");
+    assert_eq!(secret.tier.as_deref(), Some("dept"));
+    assert_eq!(
+        secret.path,
+        "catalog/_variants/secret-dept--weekly-report.json"
+    );
+    assert_eq!(secret.visibility, "restricted");
+    assert!(!repo
+        .path()
+        .join("catalog/_variants/secret-dept--weekly-report")
+        .exists());
+    let ptr_text = fs::read_to_string(repo.path().join(&secret.path)).unwrap();
+    assert!(!ptr_text.contains("TOP SECRET BODY MARKER"));
+
+    // Second plan_sync must be completely idempotent.
+    let plan2 = plan_sync(&cfg, &opts).unwrap();
+    assert!(
+        plan2.changes.iter().all(|c| c.kind == "unchanged"),
+        "expected idempotent plan, got: {:?}",
+        plan2.changes
+    );
+
+    // Source-scoped revocation targets only team-alpha variant.
+    save_revoked(
+        repo.path(),
+        &RevokedFile {
+            revoked: vec![RevokedEntry {
+                name: "weekly-report".to_string(),
+                reason: Some("team bug".to_string()),
+                revoked_at: 1,
+                source: Some("team-alpha".to_string()),
+            }],
+        },
+    )
+    .unwrap();
+    apply_sync(&cfg, &plan2, &opts).unwrap();
+    let m1 = load_manifest(repo.path()).unwrap();
+    assert!(!m1
+        .entries
+        .iter()
+        .find(|e| e.name == "weekly-report")
+        .unwrap()
+        .revoked);
+    let team_rev1 = m1
+        .entries
+        .iter()
+        .find(|e| e.name == "weekly-report--team-alpha")
+        .unwrap();
+    assert!(team_rev1.revoked);
+    assert_eq!(team_rev1.revoked_reason.as_deref(), Some("team bug"));
+
+    // Variant-name revocation targets only weekly-report--team-alpha.
+    save_revoked(
+        repo.path(),
+        &RevokedFile {
+            revoked: vec![RevokedEntry {
+                name: "weekly-report--team-alpha".to_string(),
+                reason: Some("variant revoked".to_string()),
+                revoked_at: 2,
+                source: None,
+            }],
+        },
+    )
+    .unwrap();
+    apply_sync(&cfg, &plan2, &opts).unwrap();
+    let m2 = load_manifest(repo.path()).unwrap();
+    assert!(!m2
+        .entries
+        .iter()
+        .find(|e| e.name == "weekly-report")
+        .unwrap()
+        .revoked);
+    let team_rev2 = m2
+        .entries
+        .iter()
+        .find(|e| e.name == "weekly-report--team-alpha")
+        .unwrap();
+    assert!(team_rev2.revoked);
+    assert_eq!(team_rev2.revoked_reason.as_deref(), Some("variant revoked"));
+
+    // Unscoped revocation on original skill name revokes primary and all variants.
+    save_revoked(
+        repo.path(),
+        &RevokedFile {
+            revoked: vec![RevokedEntry {
+                name: "weekly-report".to_string(),
+                reason: Some("global recall".to_string()),
+                revoked_at: 3,
+                source: None,
+            }],
+        },
+    )
+    .unwrap();
+    apply_sync(&cfg, &plan2, &opts).unwrap();
+    let m3 = load_manifest(repo.path()).unwrap();
+    assert_eq!(m3.entries.len(), 3);
+    for entry in &m3.entries {
+        assert!(entry.revoked, "expected {} to be revoked", entry.name);
+        assert_eq!(entry.revoked_reason.as_deref(), Some("global recall"));
+    }
 }

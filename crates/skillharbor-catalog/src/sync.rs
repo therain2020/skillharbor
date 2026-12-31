@@ -13,11 +13,12 @@ use skillharbor_format::{
 use walkdir::WalkDir;
 
 use crate::catalog::{
-    catalog_dir, load_deprecated, load_manifest, read_json_opt, restricted_dir,
+    catalog_dir, is_variant_path, load_deprecated, load_manifest, read_json_opt, restricted_dir,
     restricted_pointer_path, restricted_pointer_rel, save_conflicts, save_deprecated,
-    save_manifest, write_json, CatalogEntry, Conflict, ConflictEntry, DeprecatedEntry, Manifest,
-    RestrictedPointer, CATALOG_DIR, INDEX_DIR, MANIFEST_SCHEMA, OVERRIDES_FILE, RESTRICTED_DIR,
-    SOURCES_STATE_FILE, SYNC_PLAN_FILE, VARIANTS_DIR,
+    save_manifest, variant_canonical_skill_name, variant_entry_name, variants_dir, write_json,
+    CatalogEntry, Conflict, ConflictEntry, DeprecatedEntry, Manifest, RestrictedPointer,
+    CATALOG_DIR, INDEX_DIR, MANIFEST_SCHEMA, OVERRIDES_FILE, RESTRICTED_DIR, SOURCES_STATE_FILE,
+    SYNC_PLAN_FILE, VARIANTS_DIR,
 };
 use crate::sources::{SourceConfig, SourceEntry};
 use crate::CatalogError;
@@ -272,7 +273,8 @@ pub fn plan_sync(cfg: &SourceConfig, opts: &SyncOptions) -> Result<SyncPlan, Cat
             match old.get(name) {
                 Some(ex)
                     if ex.content_hash == skill.content_hash
-                        && ex.path == expected_manifest_path(name, src_restricted)
+                        && (ex.path == expected_manifest_path(name, src_restricted)
+                            || ex.path == expected_variant_path(&src.name, name, src_restricted))
                         && canonical_visibility(&ex.visibility) == src_visibility =>
                 {
                     changes.push(SkillChange {
@@ -476,6 +478,18 @@ pub fn plan_sync(cfg: &SourceConfig, opts: &SyncOptions) -> Result<SyncPlan, Cat
         });
     }
     plan.conflicts.sort_by(|a, b| a.name.cmp(&b.name));
+    let conflict_names: HashSet<&str> = plan.conflicts.iter().map(|c| c.name.as_str()).collect();
+    for change in &mut plan.changes {
+        if change.kind == "unchanged"
+            && !conflict_names.contains(change.name.as_str())
+            && existing
+                .get(&change.source)
+                .and_then(|m| m.get(&change.name))
+                .is_some_and(|ex| is_variant_path(&ex.path))
+        {
+            change.kind = "changed".to_string();
+        }
+    }
 
     Ok(plan)
 }
@@ -558,18 +572,21 @@ pub fn apply_sync(
         if change.kind != "removed" {
             continue;
         }
-        remove_dir_if_exists(&catalog_dir(repo_root).join(&change.name))?;
-        remove_file_if_exists(&restricted_pointer_path(repo_root, &change.name))?;
-        upsert_deprecated(
-            &mut deprecated,
-            DeprecatedEntry {
-                name: change.name.clone(),
-                source: change.source.clone(),
-                removed_at: now,
-                last_commit: change.old_commit.clone(),
-                replaced_by: rename_map.get(&change.name).cloned(),
-            },
-        );
+        remove_variant_artifacts(repo_root, &change.source, &change.name)?;
+        let removed_primary =
+            remove_primary_if_owned(repo_root, cfg, &change.name, &change.source)?;
+        if removed_primary {
+            upsert_deprecated(
+                &mut deprecated,
+                DeprecatedEntry {
+                    name: change.name.clone(),
+                    source: change.source.clone(),
+                    removed_at: now,
+                    last_commit: change.old_commit.clone(),
+                    replaced_by: rename_map.get(&change.name).cloned(),
+                },
+            );
+        }
         stats.removed += 1;
     }
 
@@ -591,8 +608,8 @@ pub fn apply_sync(
         })?;
         if change.kind == "renamed" {
             if let Some(old_name) = &change.renamed_from {
-                remove_dir_if_exists(&catalog_dir(repo_root).join(old_name))?;
-                remove_file_if_exists(&restricted_pointer_path(repo_root, old_name))?;
+                remove_variant_artifacts(repo_root, &change.source, old_name)?;
+                remove_primary_if_owned(repo_root, cfg, old_name, &change.source)?;
             }
         }
         let skill = prep.skills.get(&change.name).ok_or_else(|| {
@@ -612,6 +629,7 @@ pub fn apply_sync(
             install_skill(&catalog_dir(repo_root).join(&change.name), skill, &meta)?;
             remove_file_if_exists(&restricted_pointer_path(repo_root, &change.name))?;
         }
+        remove_variant_artifacts(repo_root, &change.source, &change.name)?;
         un_deprecate(&mut deprecated, &change.name);
         match change.kind.as_str() {
             "added" => stats.added += 1,
@@ -675,6 +693,7 @@ pub fn apply_sync(
                                 &conflict.name,
                             ))?;
                         }
+                        remove_variant_artifacts(repo_root, &entry.source, &conflict.name)?;
                         un_deprecate(&mut deprecated, &conflict.name);
                     }
                 }
@@ -864,19 +883,37 @@ fn existing_by_source(
         if e.deprecated {
             continue;
         }
-        map.entry(e.source.clone()).or_default().insert(
-            e.name.clone(),
-            ExistingSkill {
-                name: e.name.clone(),
-                content_hash: e.content_hash.clone(),
-                version: e.version.clone(),
-                team: e.team.clone(),
-                source_commit: e.source_commit.clone(),
-                visibility: e.visibility.clone(),
-                path: e.path.clone(),
-                dir: repo_root.join(&e.path),
-            },
-        );
+        let source_map = map.entry(e.source.clone()).or_default();
+        if is_variant_path(&e.path) {
+            let canonical = variant_canonical_skill_name(&e.path, &e.source)
+                .unwrap_or_else(|| e.name.clone());
+            source_map
+                .entry(canonical.clone())
+                .or_insert(ExistingSkill {
+                    name: canonical,
+                    content_hash: e.content_hash.clone(),
+                    version: e.version.clone(),
+                    team: e.team.clone(),
+                    source_commit: e.source_commit.clone(),
+                    visibility: e.visibility.clone(),
+                    path: e.path.clone(),
+                    dir: repo_root.join(&e.path),
+                });
+        } else {
+            source_map.insert(
+                e.name.clone(),
+                ExistingSkill {
+                    name: e.name.clone(),
+                    content_hash: e.content_hash.clone(),
+                    version: e.version.clone(),
+                    team: e.team.clone(),
+                    source_commit: e.source_commit.clone(),
+                    visibility: e.visibility.clone(),
+                    path: e.path.clone(),
+                    dir: repo_root.join(&e.path),
+                },
+            );
+        }
     }
 
     let cat = catalog_dir(repo_root);
@@ -898,16 +935,18 @@ fn existing_by_source(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let already = map.values().any(|m| m.contains_key(&dir_name));
-            if already {
-                continue;
-            }
             let Ok(Some(meta)) = read_meta(&dir) else {
                 continue;
             };
             let Some(source_name) = meta_source_name(&meta, cfg) else {
                 continue;
             };
+            let already = map
+                .get(&source_name)
+                .is_some_and(|m| m.contains_key(&dir_name));
+            if already {
+                continue;
+            }
             map.entry(source_name).or_default().insert(
                 dir_name.clone(),
                 ExistingSkill {
@@ -1584,6 +1623,94 @@ fn expected_manifest_path(name: &str, restricted: bool) -> String {
     }
 }
 
+fn expected_variant_path(source: &str, name: &str, restricted: bool) -> String {
+    if restricted {
+        format!("{VARIANTS_DIR}/{source}--{name}.json")
+    } else {
+        format!("{VARIANTS_DIR}/{source}--{name}")
+    }
+}
+
+fn remove_variant_artifacts(repo_root: &Path, source: &str, name: &str) -> Result<(), CatalogError> {
+    let dir = repo_root.join(format!("{VARIANTS_DIR}/{source}--{name}"));
+    let ptr = repo_root.join(format!("{VARIANTS_DIR}/{source}--{name}.json"));
+    remove_dir_if_exists(&dir)?;
+    remove_file_if_exists(&ptr)?;
+    Ok(())
+}
+
+fn remove_primary_if_owned(
+    repo_root: &Path,
+    cfg: &SourceConfig,
+    name: &str,
+    source: &str,
+) -> Result<bool, CatalogError> {
+    let mut removed_any = false;
+    let dir = catalog_dir(repo_root).join(name);
+    if dir.exists() {
+        let owned_by_other = read_meta(&dir)
+            .ok()
+            .flatten()
+            .map(|meta| resolve_meta_source(&meta, cfg).0)
+            .is_some_and(|owner| !owner.is_empty() && owner != source);
+        if !owned_by_other {
+            remove_dir_if_exists(&dir)?;
+            removed_any = true;
+        }
+    }
+    let ptr = restricted_pointer_path(repo_root, name);
+    if ptr.exists() {
+        let owned_by_other = read_json_opt::<RestrictedPointer>(&ptr)
+            .ok()
+            .flatten()
+            .is_some_and(|p| !p.source.is_empty() && p.source != source);
+        if !owned_by_other {
+            remove_file_if_exists(&ptr)?;
+            removed_any = true;
+        }
+    }
+    Ok(removed_any)
+}
+
+fn resolve_meta_source(meta: &SkillMeta, cfg: &SourceConfig) -> (String, Option<String>) {
+    match &meta.source {
+        Some(SourceRef::Local { path }) => (path.clone(), None),
+        Some(SourceRef::GitHub { repo, subpath, .. }) => {
+            let norm_sub = subpath.as_deref().filter(|s| !s.is_empty());
+            let matched = cfg
+                .sources
+                .iter()
+                .find(|s| {
+                    s.kind == "github"
+                        && s.location.as_str() == repo.as_str()
+                        && s.subpath.as_deref().filter(|p| !p.is_empty()) == norm_sub
+                })
+                .or_else(|| {
+                    cfg.sources
+                        .iter()
+                        .find(|s| s.kind == "github" && s.location.as_str() == repo.as_str())
+                })
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| repo.clone());
+            (matched, Some(repo.clone()))
+        }
+        Some(SourceRef::Registry { name, .. }) => (name.clone(), None),
+        Some(SourceRef::SkillsSh { owner, repo, .. }) => (format!("{owner}/{repo}"), None),
+        None => (String::new(), None),
+    }
+}
+
+fn revoked_matches_entry(rev: &crate::catalog::RevokedEntry, entry: &CatalogEntry) -> bool {
+    if let Some(rev_src) = rev.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if entry.source != rev_src {
+            return false;
+        }
+    }
+    entry.name == rev.name
+        || variant_canonical_skill_name(&entry.path, &entry.source).as_deref()
+            == Some(rev.name.as_str())
+}
+
 fn build_pointer(
     src: &SourceEntry,
     skill: &DiscoveredSkill,
@@ -1703,22 +1830,7 @@ fn rebuild_manifest(
                 .ok()
                 .and_then(|raw| parse_canonical(&raw).ok())
                 .and_then(|c| c.license);
-            let source = match &meta.source {
-                Some(SourceRef::Local { path }) => path.clone(),
-                Some(SourceRef::GitHub { repo, .. }) => cfg
-                    .sources
-                    .iter()
-                    .find(|s| s.kind == "github" && s.location.as_str() == repo.as_str())
-                    .map(|s| s.name.clone())
-                    .unwrap_or_else(|| repo.clone()),
-                Some(SourceRef::Registry { name, .. }) => name.clone(),
-                Some(SourceRef::SkillsSh { owner, repo, .. }) => format!("{owner}/{repo}"),
-                None => String::new(),
-            };
-            let source_repo = match &meta.source {
-                Some(SourceRef::GitHub { repo, .. }) => Some(repo.clone()),
-                _ => None,
-            };
+            let (source, source_repo) = resolve_meta_source(&meta, cfg);
             let visibility = meta
                 .visibility
                 .clone()
@@ -1832,17 +1944,186 @@ fn rebuild_manifest(
             });
         }
     }
+    let variants_root = variants_dir(repo_root);
+    if variants_root.is_dir() {
+        let mut variant_dirs: Vec<PathBuf> = Vec::new();
+        let mut variant_ptrs: Vec<PathBuf> = Vec::new();
+        for entry in std::fs::read_dir(&variants_root)? {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            if ft.is_dir() {
+                variant_dirs.push(entry.path());
+            } else if ft.is_file() {
+                let file_name = entry.file_name().to_string_lossy().to_string();
+                if file_name.ends_with(".json") {
+                    variant_ptrs.push(entry.path());
+                }
+            }
+        }
+        variant_dirs.sort();
+        variant_ptrs.sort();
+
+        for dir in variant_dirs {
+            if !dir.join(SKILL_FILE_NAME).is_file() {
+                continue;
+            }
+            let Ok(Some(meta)) = read_meta(&dir) else {
+                continue;
+            };
+            let dir_name = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let (meta_source, source_repo) = resolve_meta_source(&meta, cfg);
+            let cfg_prefix_source = cfg
+                .sources
+                .iter()
+                .filter(|s| dir_name.starts_with(&format!("{}--", s.name)))
+                .max_by_key(|s| s.name.len())
+                .map(|s| s.name.clone());
+            let source = cfg_prefix_source
+                .or_else(|| (!meta_source.is_empty()).then_some(meta_source))
+                .or_else(|| {
+                    dir_name
+                        .split_once("--")
+                        .map(|(src, _)| src.to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_default();
+            let rel_path = format!("{VARIANTS_DIR}/{dir_name}");
+            let Some(skill_name) = variant_canonical_skill_name(&rel_path, &source)
+                .or_else(|| (!meta.name.trim().is_empty()).then(|| meta.name.trim().to_string()))
+            else {
+                continue;
+            };
+            let visibility = meta
+                .visibility
+                .clone()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(crate::catalog::default_visibility);
+            if is_restricted_visibility(&visibility) {
+                continue;
+            }
+            let entry_name = variant_entry_name(&skill_name, &source);
+            if entries.iter().any(|e| e.name == entry_name) {
+                continue;
+            }
+            let license = std::fs::read_to_string(dir.join(SKILL_FILE_NAME))
+                .ok()
+                .and_then(|raw| parse_canonical(&raw).ok())
+                .and_then(|c| c.license);
+            let synced_at = meta.synced_at.filter(|t| *t != 0).unwrap_or(now);
+            let environment = skillharbor_core::manifest::SkillManifest::from_path(&dir)
+                .map(|m| m.environment)
+                .unwrap_or_default();
+            let configured_tier = cfg
+                .sources
+                .iter()
+                .find(|s| s.name == source)
+                .and_then(|s| s.tier.as_deref())
+                .or(meta.tier.as_deref());
+            let tier = Some(crate::catalog::infer_tier(
+                &source,
+                meta.team.as_deref(),
+                configured_tier,
+            ));
+            entries.push(CatalogEntry {
+                name: entry_name,
+                description: meta.description.clone().unwrap_or_default(),
+                version: meta.version.clone(),
+                license,
+                triggers: meta.triggers.clone(),
+                scenarios: meta.scenarios.clone(),
+                source,
+                source_repo,
+                source_path: meta.source_path.clone(),
+                source_commit: meta.source_commit.clone(),
+                content_hash: meta.content_hash.clone().unwrap_or_default(),
+                team: meta.team.clone(),
+                tier,
+                visibility,
+                environment,
+                path: rel_path,
+                synced_at,
+                deprecated: false,
+                revoked: false,
+                revoked_reason: None,
+            });
+        }
+
+        for file in variant_ptrs {
+            let Ok(Some(pointer)) = read_json_opt::<RestrictedPointer>(&file) else {
+                continue;
+            };
+            if !pointer.pointer {
+                continue;
+            }
+            let file_name = file
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let rel_path = format!("{VARIANTS_DIR}/{file_name}");
+            let source = pointer.source.clone();
+            let skill_name = variant_canonical_skill_name(&rel_path, &source)
+                .unwrap_or_else(|| pointer.name.clone());
+            let entry_name = variant_entry_name(&skill_name, &source);
+            if entries.iter().any(|e| e.name == entry_name) {
+                continue;
+            }
+            let visibility = {
+                let v = pointer.visibility.trim();
+                if v.is_empty() {
+                    "restricted".to_string()
+                } else {
+                    v.to_ascii_lowercase()
+                }
+            };
+            let configured_tier = cfg
+                .sources
+                .iter()
+                .find(|s| s.name == source)
+                .and_then(|s| s.tier.as_deref())
+                .or(pointer.tier.as_deref());
+            let tier = Some(crate::catalog::infer_tier(
+                &source,
+                pointer.team.as_deref(),
+                configured_tier,
+            ));
+            entries.push(CatalogEntry {
+                name: entry_name,
+                description: pointer.description.clone(),
+                version: pointer.version.clone(),
+                license: None,
+                triggers: pointer.triggers.clone(),
+                scenarios: pointer.scenarios.clone(),
+                source,
+                source_repo: pointer.source_repo.clone(),
+                source_path: pointer.source_path.clone(),
+                source_commit: pointer.source_commit.clone(),
+                content_hash: pointer.content_hash.clone(),
+                team: pointer.team.clone(),
+                tier,
+                visibility,
+                environment: skillharbor_core::env::EnvironmentSpec::default(),
+                path: rel_path,
+                synced_at: now,
+                deprecated: false,
+                revoked: false,
+                revoked_reason: None,
+            });
+        }
+    }
     if let Ok(revoked_file) = crate::catalog::load_revoked(repo_root) {
-        for rev in revoked_file.revoked {
+        for rev in &revoked_file.revoked {
             for entry in &mut entries {
-                if entry.name == rev.name {
+                if revoked_matches_entry(rev, entry) {
                     entry.revoked = true;
                     entry.revoked_reason = rev.reason.clone();
                 }
             }
         }
     }
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.source.cmp(&b.source)));
     Ok(Manifest {
         schema: MANIFEST_SCHEMA,
         generated_at: now,

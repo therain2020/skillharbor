@@ -229,6 +229,68 @@ pub fn restricted_dir(repo_root: &Path) -> PathBuf {
     repo_root.join(RESTRICTED_DIR)
 }
 
+pub fn variants_dir(repo_root: &Path) -> PathBuf {
+    repo_root.join(VARIANTS_DIR)
+}
+
+pub fn is_variant_path(path: &str) -> bool {
+    let normalized = path.replace('\\', "/");
+    let prefix = format!("{VARIANTS_DIR}/");
+    normalized
+        .strip_prefix(&prefix)
+        .is_some_and(|rest| !rest.is_empty())
+}
+
+fn sanitize_variant_segment(raw: &str) -> String {
+    let mut out = String::new();
+    let mut pending_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            if pending_dash && !out.is_empty() {
+                out.push('-');
+            }
+            pending_dash = false;
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.is_empty() {
+            pending_dash = true;
+        }
+    }
+    out
+}
+
+pub fn variant_entry_name(skill: &str, source: &str) -> String {
+    let s_skill = sanitize_variant_segment(skill);
+    let s_source = sanitize_variant_segment(source);
+    match (s_skill.is_empty(), s_source.is_empty()) {
+        (false, false) => format!("{s_skill}--{s_source}"),
+        (false, true) => s_skill,
+        (true, false) => s_source,
+        (true, true) => "variant".to_string(),
+    }
+}
+
+pub fn variant_canonical_skill_name(path: &str, source: &str) -> Option<String> {
+    let normalized = path.replace('\\', "/");
+    let prefix = format!("{VARIANTS_DIR}/");
+    let rest = normalized.strip_prefix(&prefix)?;
+    let stem = rest.strip_suffix(".json").unwrap_or(rest);
+    let trimmed_source = source.trim();
+    if !trimmed_source.is_empty() {
+        let src_prefix = format!("{trimmed_source}--");
+        if let Some(skill) = stem.strip_prefix(&src_prefix) {
+            if !skill.is_empty() {
+                return Some(skill.to_string());
+            }
+        }
+    }
+    let (_, skill) = stem.split_once("--")?;
+    if skill.is_empty() {
+        None
+    } else {
+        Some(skill.to_string())
+    }
+}
+
 pub fn restricted_pointer_path(repo_root: &Path, name: &str) -> PathBuf {
     restricted_dir(repo_root).join(format!("{name}.json"))
 }
