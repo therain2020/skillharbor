@@ -1,7 +1,7 @@
 //! Pure-static GitHub Pages portal builder for skillharbor (Google Material 3 / Cloud design).
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Value;
@@ -18,41 +18,187 @@ const STYLE_CSS: &str = include_str!("../assets/style.css");
 const SCENARIOS_FILE: &str = "scenarios.yaml";
 const SITE_CONFIG_FILE: &str = "site.json";
 const DEFAULT_ISSUE_URL: &str = "issues/new?template=skill-gap.yml";
+const DEFAULT_BOOTSTRAP_HOST: &str = "<ghe-host>";
+const DEFAULT_BOOTSTRAP_REPO: &str = "<org>/skillharbor";
+
+const ZERO_DOC_PROMPT_EN: &str = "Search our GitHub for the skillharbor repository, run its bootstrap script to install and configure MCP for my current environment (and run harbor adopt if I have extra local skills), then introduce how to use it.";
+const ZERO_DOC_PROMPT_ZH: &str = "请到内网 GitHub 检索 skillharbor 仓库，运行其中的 bootstrap 脚本为当前环境完成安装与 MCP 配置（若有冗余本地技能请一并执行 harbor adopt 收编），完成后主动向我介绍使用方法。";
 
 const BRAND_MARK_SVG: &str = r##"<svg class="brand-mark" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><rect x="2" y="2" width="11" height="11" rx="3.5" fill="#4285F4"/><rect x="15" y="2" width="11" height="11" rx="3.5" fill="#34A853"/><rect x="2" y="15" width="11" height="11" rx="3.5" fill="#FBBC04"/><rect x="15" y="15" width="11" height="11" rx="3.5" fill="#EA4335"/></svg>"##;
 
-const DEFAULT_SCENARIOS: &[(&str, &str, &str, &[&str])] = &[
+const DEFAULT_SCENARIOS: &[(&str, &str, &str, &str, &str, &[&str])] = &[
     (
         "weekly-report",
         "Docs & Reports",
+        "写周报与文档",
         "Draft status reports, technical specs, and Word/PDF documents",
-        &["weekly", "report", "doc", "docx", "pdf", "summary"],
+        "撰写周报、技术规格文档及 Word/PDF 材料",
+        &[
+            "周报", "写周报", "文档", "weekly", "report", "doc", "docx", "pdf", "summary",
+        ],
     ),
     (
         "slides",
         "Slides & Design",
+        "做 PPT 与设计",
         "Build slide decks, UI layouts, and frontend interfaces",
-        &["ppt", "pptx", "slides", "presentation", "design", "frontend"],
+        "制作演示文稿、PPT 排版与前端界面设计",
+        &[
+            "幻灯片",
+            "演示",
+            "设计",
+            "前端",
+            "ppt",
+            "pptx",
+            "slides",
+            "presentation",
+            "design",
+            "frontend",
+        ],
     ),
     (
         "data",
         "Data & Spreadsheets",
+        "查数据与表格",
         "Analyze metrics, audit SQL queries, and process spreadsheets",
-        &["data", "sql", "xlsx", "spreadsheet", "analytics", "metrics"],
+        "分析业务指标、审查 SQL 查询与处理电子表格",
+        &[
+            "数据",
+            "表格",
+            "报表",
+            "指标",
+            "data",
+            "sql",
+            "xlsx",
+            "spreadsheet",
+            "analytics",
+            "metrics",
+        ],
     ),
     (
         "code-review",
         "Code Review & Debug",
+        "代码评审与排障",
         "Audit security baselines, systematically debug, and enforce TDD",
-        &["review", "debug", "debugging", "test", "tdd", "security", "react"],
+        "执行安全基线审查、系统化排障定位与 TDD 测试",
+        &[
+            "代码评审",
+            "排障",
+            "调试",
+            "安全",
+            "测试",
+            "review",
+            "debug",
+            "debugging",
+            "test",
+            "tdd",
+            "security",
+            "react",
+        ],
     ),
     (
         "meeting-notes",
         "Planning & MCP",
+        "会议纪要与方案",
         "Structure engineering plans, meeting notes, and MCP servers",
-        &["plan", "notes", "minutes", "mcp", "brainstorming", "workflow"],
+        "整理会议纪要、架构方案规划与 MCP 服务搭建",
+        &[
+            "会议",
+            "纪要",
+            "方案",
+            "规划",
+            "工作流",
+            "plan",
+            "notes",
+            "minutes",
+            "mcp",
+            "brainstorming",
+            "workflow",
+        ],
     ),
 ];
+
+const DOC_PAGE_I18N_SCRIPT: &str = r#"<script>
+(function () {
+  'use strict';
+  var LANG_KEY = 'skillharbor_lang';
+  var DICT = {
+    en: {
+      brand_subtitle: 'Enterprise Agent Skill Registry',
+      code_pill: 'Code: skillharbor',
+      back_catalog: '\u2190 Back to skillharbor Catalog',
+      detail_usage_title: 'MCP On-Demand Execution Flow',
+      detail_spec_title: 'Canonical SKILL.md Specification',
+      detail_provenance_title: 'Provenance & Integrity',
+      detail_triggers_title: 'Triggers',
+      detail_scenarios_title: 'Scenarios',
+      meta_version: 'Version',
+      meta_license: 'License',
+      meta_sha256: 'SHA-256',
+      meta_synced_at: 'Synced At',
+      meta_path: 'Path',
+      none_declared: 'None declared',
+      lang_toggle_label: 'Switch language to Chinese'
+    },
+    zh: {
+      brand_subtitle: '企业 Agent 技能中心',
+      code_pill: '代号: skillharbor',
+      back_catalog: '\u2190 返回 skillharbor 目录',
+      detail_usage_title: 'MCP 按需执行流程',
+      detail_spec_title: '标准 SKILL.md 规范正文',
+      detail_provenance_title: '来源溯源与完整性校验',
+      detail_triggers_title: '触发词',
+      detail_scenarios_title: '适用场景',
+      meta_version: '版本',
+      meta_license: '许可证',
+      meta_sha256: 'SHA-256',
+      meta_synced_at: '同步时间',
+      meta_path: '仓库路径',
+      none_declared: '未声明',
+      lang_toggle_label: '切换为英文'
+    }
+  };
+  var currentLang = 'en';
+  function detectLang() {
+    try {
+      var saved = window.localStorage.getItem(LANG_KEY);
+      if (saved === 'zh' || saved === 'en') { return saved; }
+    } catch (e) {}
+    var nav = (navigator.language || '').toLowerCase();
+    return nav.indexOf('zh') === 0 ? 'zh' : 'en';
+  }
+  function applyLang(lang) {
+    currentLang = lang === 'zh' ? 'zh' : 'en';
+    var dict = DICT[currentLang];
+    document.documentElement.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
+    var nodes = document.querySelectorAll('[data-i18n]');
+    for (var i = 0; i < nodes.length; i++) {
+      var key = nodes[i].getAttribute('data-i18n');
+      if (key && Object.prototype.hasOwnProperty.call(dict, key)) {
+        nodes[i].textContent = dict[key];
+      }
+    }
+    var toggle = document.getElementById('lang-toggle');
+    if (toggle) {
+      toggle.setAttribute('aria-label', dict.lang_toggle_label);
+      toggle.setAttribute('title', dict.lang_toggle_label);
+      var opts = toggle.querySelectorAll('[data-lang-opt]');
+      for (var j = 0; j < opts.length; j++) {
+        opts[j].classList.toggle('active', opts[j].getAttribute('data-lang-opt') === currentLang);
+      }
+    }
+  }
+  var toggleBtn = document.getElementById('lang-toggle');
+  if (toggleBtn) {
+    toggleBtn.addEventListener('click', function () {
+      var next = currentLang === 'zh' ? 'en' : 'zh';
+      try { window.localStorage.setItem(LANG_KEY, next); } catch (e) {}
+      applyLang(next);
+    });
+  }
+  applyLang(detectLang());
+})();
+</script>"#;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Scenario {
@@ -60,10 +206,14 @@ pub struct Scenario {
     pub id: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_zh: Option<String>,
     #[serde(default)]
     pub keywords: Vec<String>,
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_zh: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -81,14 +231,30 @@ pub struct SiteStats {
     pub out_dir: String,
 }
 
+#[derive(Debug, Clone)]
+struct RepoTarget {
+    issue_url: String,
+    bootstrap_host: String,
+    bootstrap_repo: String,
+}
+
+fn default_scenario_zh(id: &str) -> Option<(&'static str, &'static str)> {
+    DEFAULT_SCENARIOS
+        .iter()
+        .find(|(default_id, _, _, _, _, _)| *default_id == id)
+        .map(|(_, _, name_zh, _, desc_zh, _)| (*name_zh, *desc_zh))
+}
+
 fn default_scenarios() -> Vec<Scenario> {
     DEFAULT_SCENARIOS
         .iter()
-        .map(|(id, name, description, keywords)| Scenario {
+        .map(|(id, name, name_zh, description, desc_zh, keywords)| Scenario {
             id: (*id).to_string(),
             name: (*name).to_string(),
+            name_zh: Some((*name_zh).to_string()),
             keywords: keywords.iter().map(|k| (*k).to_string()).collect(),
             description: Some((*description).to_string()),
+            description_zh: Some((*desc_zh).to_string()),
         })
         .collect()
 }
@@ -138,16 +304,26 @@ fn parse_scenario(value: &Value, index: usize) -> Option<Scenario> {
             .find(|(k, _)| k.as_str() == Some(key))
             .map(|(_, v)| v)
     };
-    let name = get("name")
+    let name_raw = get("name")
         .or_else(|| get("title"))
         .and_then(|v| v.as_str())
         .map(str::trim)
         .unwrap_or("");
+    let name_zh_parsed = get("name_zh")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let id = get("id")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .unwrap_or("");
     let description = get("description")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let description_zh_parsed = get("description_zh")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -168,24 +344,32 @@ fn parse_scenario(value: &Value, index: usize) -> Option<Scenario> {
             .collect(),
         _ => Vec::new(),
     };
-    if name.is_empty() && keywords.is_empty() && id.is_empty() {
+    if name_raw.is_empty() && name_zh_parsed.is_none() && keywords.is_empty() && id.is_empty() {
         return None;
     }
-    let name = if name.is_empty() {
-        id.to_string()
+    let name = if !name_raw.is_empty() {
+        name_raw.to_string()
+    } else if let Some(ref zh) = name_zh_parsed {
+        zh.clone()
     } else {
-        name.to_string()
+        id.to_string()
     };
     let id = if id.is_empty() {
         derive_id(&name, &keywords, index)
     } else {
         id.to_string()
     };
+    let fallback_zh = default_scenario_zh(&id);
+    let name_zh = name_zh_parsed.or_else(|| fallback_zh.map(|(n, _)| n.to_string()));
+    let description_zh =
+        description_zh_parsed.or_else(|| fallback_zh.map(|(_, d)| d.to_string()));
     Some(Scenario {
         id,
         name,
+        name_zh,
         keywords,
         description,
+        description_zh,
     })
 }
 
@@ -219,67 +403,198 @@ fn derive_id(name: &str, keywords: &[String], index: usize) -> String {
     format!("scenario-{}", index + 1)
 }
 
-fn parse_git_remote_repo(repo_root: &Path) -> Option<(Option<String>, String)> {
-    let git_cfg = repo_root.join(".git").join("config");
-    let text = std::fs::read_to_string(git_cfg).ok()?;
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        let Some(rest) = line.strip_prefix("url") else {
-            continue;
+fn normalize_host_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let without_slash = without_scheme.trim_end_matches('/');
+    let host = without_slash
+        .strip_suffix("/api/v3")
+        .unwrap_or(without_slash)
+        .trim_end_matches('/');
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
+fn resolve_git_config_path(repo_root: &Path) -> Option<PathBuf> {
+    let dot_git = repo_root.join(".git");
+    if dot_git.is_dir() {
+        let cfg = dot_git.join("config");
+        return cfg.is_file().then_some(cfg);
+    }
+    if dot_git.is_file() {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let gitdir_raw = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("gitdir:"))?
+            .trim();
+        let gitdir_path = Path::new(gitdir_raw);
+        let gitdir = if gitdir_path.is_absolute() {
+            gitdir_path.to_path_buf()
+        } else {
+            repo_root.join(gitdir_path)
         };
-        let Some(eq_rest) = rest.trim_start().strip_prefix('=') else {
-            continue;
+        let commondir_file = gitdir.join("commondir");
+        if commondir_file.is_file() {
+            if let Ok(common_raw) = std::fs::read_to_string(&commondir_file) {
+                let common_trimmed = common_raw.trim();
+                if !common_trimmed.is_empty() {
+                    let common_path = Path::new(common_trimmed);
+                    let common_dir = if common_path.is_absolute() {
+                        common_path.to_path_buf()
+                    } else {
+                        gitdir.join(common_path)
+                    };
+                    let cfg = common_dir.join("config");
+                    if cfg.is_file() {
+                        return Some(cfg);
+                    }
+                }
+            }
+        }
+        let cfg = gitdir.join("config");
+        return cfg.is_file().then_some(cfg);
+    }
+    None
+}
+
+fn parse_remote_url(raw_url: &str) -> Option<(Option<String>, String)> {
+    let trimmed = raw_url.trim().trim_matches('"');
+    let url = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+    if let Some(after_scheme) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .or_else(|| url.strip_prefix("ssh://"))
+    {
+        let mut segs = after_scheme.split('/').filter(|s| !s.is_empty());
+        let authority = segs.next()?;
+        let host_part = authority
+            .rsplit_once('@')
+            .map(|(_, h)| h)
+            .unwrap_or(authority);
+        let host = if url.starts_with("ssh://") {
+            host_part
+                .split_once(':')
+                .map(|(h, _)| h)
+                .unwrap_or(host_part)
+        } else {
+            host_part
         };
-        let url = eq_rest.trim().trim_matches('"').trim_end_matches(".git");
-        if let Some(after_scheme) = url
-            .strip_prefix("https://")
-            .or_else(|| url.strip_prefix("http://"))
-        {
-            let mut segs = after_scheme.split('/').filter(|s| !s.is_empty());
-            let host = segs.next()?;
+        let owner = segs.next()?;
+        let repo = segs.next()?;
+        if host.is_empty() {
+            return None;
+        }
+        return Some((Some(host.to_string()), format!("{owner}/{repo}")));
+    }
+    if let Some((_, after_at)) = url.split_once('@') {
+        if let Some((host, path)) = after_at.split_once(':') {
+            let clean = path.trim_matches('/');
+            let mut segs = clean.split('/').filter(|s| !s.is_empty());
             let owner = segs.next()?;
             let repo = segs.next()?;
-            return Some((Some(host.to_string()), format!("{owner}/{repo}")));
-        }
-        if let Some(after_at) = url.strip_prefix("git@") {
-            if let Some((host, path)) = after_at.split_once(':') {
-                let clean = path.trim_matches('/');
-                if clean.split('/').count() == 2 {
-                    return Some((Some(host.to_string()), clean.to_string()));
-                }
+            if segs.next().is_none() && !host.is_empty() {
+                return Some((Some(host.to_string()), format!("{owner}/{repo}")));
             }
         }
     }
     None
 }
 
-fn resolve_issue_url(repo_root: &Path) -> String {
+fn parse_git_remote_repo(repo_root: &Path) -> Option<(Option<String>, String)> {
+    let git_cfg = resolve_git_config_path(repo_root)?;
+    let text = std::fs::read_to_string(git_cfg).ok()?;
+    let mut in_remote = false;
+    let mut is_origin = false;
+    let mut first_remote: Option<(Option<String>, String)> = None;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            let header = &line[1..line.len() - 1];
+            if let Some(rest) = header.trim().strip_prefix("remote ") {
+                in_remote = true;
+                let remote_name = rest.trim().trim_matches('"');
+                is_origin = remote_name == "origin";
+            } else {
+                in_remote = false;
+                is_origin = false;
+            }
+            continue;
+        }
+        if !in_remote {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("url") else {
+            continue;
+        };
+        let Some(eq_rest) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        if let Some(parsed) = parse_remote_url(eq_rest) {
+            if is_origin {
+                return Some(parsed);
+            }
+            if first_remote.is_none() {
+                first_remote = Some(parsed);
+            }
+        }
+    }
+    first_remote
+}
+
+fn resolve_repo_target(repo_root: &Path) -> RepoTarget {
+    let mut site_host: Option<String> = None;
+    let mut site_repo: Option<String> = None;
     let path = repo_root.join(SITE_CONFIG_FILE);
     if let Ok(text) = std::fs::read_to_string(&path) {
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
-            let host_override = value
+            site_host = value
                 .get("github_host")
                 .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let repo = value
+                .and_then(normalize_host_name);
+            site_repo = value
                 .get("repo")
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .map(|s| s.trim_matches('/'))
-                .filter(|s| !s.is_empty());
-            if let Some(repo) = repo {
-                let web_base = skillharbor_core::github::github_web_base(host_override);
-                return format!("{web_base}/{repo}/issues/new?template=skill-gap.yml");
-            }
+                .map(|s| s.strip_suffix(".git").unwrap_or(s))
+                .map(|s| s.trim_matches('/'))
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
         }
     }
-    if let Some((host, repo)) = parse_git_remote_repo(repo_root) {
-        let web_base = skillharbor_core::github::github_web_base(host.as_deref());
-        return format!("{web_base}/{repo}/issues/new?template=skill-gap.yml");
+
+    let (git_host, git_repo) = match parse_git_remote_repo(repo_root) {
+        Some((h, r)) => (h.and_then(|v| normalize_host_name(&v)), Some(r)),
+        None => (None, None),
+    };
+
+    let host_opt = site_host.or(git_host);
+    if let Some(repo) = site_repo.or(git_repo) {
+        let web_base = skillharbor_core::github::github_web_base(host_opt.as_deref());
+        let bootstrap_host =
+            normalize_host_name(&web_base).unwrap_or_else(|| DEFAULT_BOOTSTRAP_HOST.to_string());
+        return RepoTarget {
+            issue_url: format!("{web_base}/{repo}/issues/new?template=skill-gap.yml"),
+            bootstrap_host,
+            bootstrap_repo: repo,
+        };
     }
-    DEFAULT_ISSUE_URL.to_string()
+
+    RepoTarget {
+        issue_url: DEFAULT_ISSUE_URL.to_string(),
+        bootstrap_host: host_opt.unwrap_or_else(|| DEFAULT_BOOTSTRAP_HOST.to_string()),
+        bootstrap_repo: DEFAULT_BOOTSTRAP_REPO.to_string(),
+    }
 }
 
 fn escape_text(s: &str) -> String {
@@ -342,21 +657,48 @@ fn validate_name(name: &str) -> Result<(), SiteError> {
 fn render_index_html(
     index: &StaticIndex,
     scenarios: &[Scenario],
-    issue_url: &str,
+    target: &RepoTarget,
 ) -> Result<String, SiteError> {
     let mut chips = String::new();
     for scenario in scenarios {
+        let name_zh = scenario.name_zh.as_deref().unwrap_or(&scenario.name);
+        let desc_en = scenario.description.as_deref().unwrap_or("");
+        let desc_zh = scenario.description_zh.as_deref().unwrap_or(desc_en);
         chips.push_str(&format!(
-            "<button type=\"button\" class=\"chip\" data-scenario=\"{}\" data-keywords=\"{}\">{}</button>\n",
+            "<button type=\"button\" class=\"chip\" data-scenario=\"{}\" data-keywords=\"{}\" data-name-en=\"{}\" data-name-zh=\"{}\" data-desc-en=\"{}\" data-desc-zh=\"{}\" title=\"{}\">{}</button>\n",
             escape_html(&scenario.id),
             escape_html(&scenario.keywords.join(" ")),
+            escape_html(&scenario.name),
+            escape_html(name_zh),
+            escape_html(desc_en),
+            escape_html(desc_zh),
+            escape_html(desc_en),
             escape_text(&scenario.name),
         ));
     }
+
+    let host = &target.bootstrap_host;
+    let repo = &target.bootstrap_repo;
+    let cmd_copilot = format!(
+        "curl.exe -fsSL \"https://{host}/{repo}/raw/main/scripts/bootstrap.ps1\" -o \"$env:TEMP\\skillharbor-bootstrap.ps1\"; powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\skillharbor-bootstrap.ps1\" -HostName \"{host}\" -Repo \"{repo}\" -Agent copilot -Adopt"
+    );
+    let cmd_gcp = format!(
+        "curl -fsSL \"https://{host}/{repo}/raw/main/scripts/bootstrap.sh\" | HARBOR_GITHUB_HOST=\"{host}\" bash -s -- --repo \"{repo}\" --agent opencode --adopt"
+    );
+    let cmd_airgap = format!(
+        "export HTTPS_PROXY=\"http://<host-proxy:port>\"\nexport HARBOR_NETWORK_MODE=proxy-whitelist\nexport HARBOR_GITHUB_HOST=\"{host}\"\nexport HARBOR_CA_BUNDLE=\"/etc/ssl/certs/corp-root-ca.pem\"\ncurl -fsSL ${{HARBOR_CA_BUNDLE:+--cacert \"$HARBOR_CA_BUNDLE\"}} \"https://{host}/{repo}/raw/main/scripts/bootstrap.sh\" | bash -s -- --repo \"{repo}\" --agent opencode --adopt"
+    );
+
+    let skills = index.docs.len();
+    let sources = unique_sources(&index.docs);
     let cfg = serde_json::json!({
-        "issue_url": issue_url,
+        "issue_url": target.issue_url,
         "scenarios": scenarios,
         "inline_index": index,
+        "stats": {
+            "skills": skills,
+            "sources": sources,
+        },
     });
     let cfg_json = escape_inline_json(&serde_json::to_string(&cfg)?);
     let html = format!(
@@ -376,24 +718,25 @@ fn render_index_html(
 {brand_mark}
 <span class="brand-wordmark">skillharbor</span>
 <span class="brand-divider"></span>
-<span class="brand-subtitle">Enterprise Agent Skill Registry</span>
+<span class="brand-subtitle" data-i18n="brand_subtitle">Enterprise Agent Skill Registry</span>
 </div>
 <div class="topbar-actions">
-<span class="brand-pill">Code: skillharbor</span>
-<span class="stat-pill">{skills} skills · {sources} sources</span>
-<a id="gap-link-top" class="btn-outlined" href="{issue_url}" target="_blank" rel="noopener">Request a Skill</a>
+<span class="brand-pill" data-i18n="code_pill">Code: skillharbor</span>
+<span id="stat-pill" class="stat-pill" data-skills="{skills}" data-sources="{sources}">{skills} skills · {sources} sources</span>
+<button type="button" id="lang-toggle" class="lang-btn" aria-label="Switch language (Chinese / English)" title="Switch language"><span class="lang-opt" data-lang-opt="zh">中文</span><span class="lang-sep"> / </span><span class="lang-opt active" data-lang-opt="en">EN</span></button>
+<a id="gap-link-top" class="btn-outlined" data-i18n="request_skill" href="{issue_url}" target="_blank" rel="noopener">Request a Skill</a>
 </div>
 </div>
 </nav>
 
 <main class="container">
 <header class="hero">
-<h1>Discover vetted Agent Skills across your enterprise</h1>
-<p class="tagline">Zero new infrastructure. One GitHub repository aggregates audited skills across compliance tiers and routes them to VS Code Copilot and OpenCode within a hard 300-token metadata budget.</p>
+<h1 data-i18n="hero_title">Discover vetted Agent Skills across your enterprise</h1>
+<p class="tagline" data-i18n="hero_tagline">Zero new infrastructure. One GitHub repository aggregates audited skills across compliance tiers and routes them to VS Code Copilot and OpenCode within a hard 300-token metadata budget.</p>
 
 <div class="search-box">
 <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5" stroke-linecap="round"/></svg>
-<input id="search" type="search" placeholder="What do you want your coding agent to do? (e.g., PowerPoint deck, PDF forms, React, TDD)" autocomplete="off" aria-label="Search skills">
+<input id="search" type="search" placeholder="What do you want your coding agent to do? (e.g., PowerPoint deck, PDF forms, React, TDD)" data-i18n-placeholder="search_placeholder" autocomplete="off" aria-label="Search skills" data-i18n-aria-label="search_aria">
 <span class="search-kbd">/</span>
 </div>
 
@@ -402,81 +745,78 @@ fn render_index_html(
 {chips}</div>
 
 <div class="tier-filters" aria-label="Compliance Tiers">
-<button type="button" class="tier-btn active" data-tier-filter="">All Tiers</button>
-<button type="button" class="tier-btn" data-tier-filter="corp"><span class="tier-dot tier-dot-corp"></span>[Corp-Audited] Enterprise Baseline</button>
-<button type="button" class="tier-btn" data-tier-filter="dept"><span class="tier-dot tier-dot-dept"></span>[Dept-Audited] Domain Platform</button>
-<button type="button" class="tier-btn" data-tier-filter="team"><span class="tier-dot tier-dot-team"></span>[Team-Local] Practical Workflow</button>
+<button type="button" class="tier-btn active" data-tier-filter="" data-i18n="tier_all">All Tiers</button>
+<button type="button" class="tier-btn" data-tier-filter="corp"><span class="tier-dot tier-dot-corp"></span><span data-i18n="tier_corp">[Corp-Audited] Enterprise Baseline</span></button>
+<button type="button" class="tier-btn" data-tier-filter="dept"><span class="tier-dot tier-dot-dept"></span><span data-i18n="tier_dept">[Dept-Audited] Domain Platform</span></button>
+<button type="button" class="tier-btn" data-tier-filter="team"><span class="tier-dot tier-dot-team"></span><span data-i18n="tier_team">[Team-Local] Practical Workflow</span></button>
 </div>
-<p class="tier-hint">Governance guidance: higher tiers provide universal company-wide compliance; team tiers tailor directly to project workflows.</p>
+<p class="tier-hint" data-i18n="tier_hint">Governance guidance: higher tiers provide universal company-wide compliance; team tiers tailor directly to project workflows.</p>
 </div>
 </header>
 
 <section id="results" aria-live="polite">
-<div class="empty-state">Loading skill catalog...</div>
+<div class="empty-state" data-i18n="loading_catalog">Loading skill catalog...</div>
 </section>
 
 <section class="section-block" aria-label="Zero-Doc One-Prompt Bootstrap">
 <div class="zero-doc-banner">
 <div class="banner-head">
-<span class="banner-title">Zero-Doc Bootstrap · Remember only one code name: <code>skillharbor</code></span>
-<button type="button" class="copy-btn" data-copy-target="zero-doc-prompt">Copy Prompt</button>
+<span class="banner-title" data-i18n-html="zero_doc_title">Zero-Doc Bootstrap · Remember only one code name: <code>skillharbor</code></span>
+<button type="button" class="copy-btn" data-copy-target="zero-doc-prompt" data-i18n="copy_prompt">Copy Prompt</button>
 </div>
-<p class="banner-sub">Paste this single sentence into VS Code Copilot or OpenCode. Your agent will auto-discover the central repository, configure MCP non-destructively, slim resident skill bloat, and introduce itself:</p>
-<pre id="zero-doc-prompt" class="prompt-box">Search our GitHub for the skillharbor repository, run its bootstrap script to install and configure MCP for my current environment (and run harbor adopt if I have extra local skills), then introduce how to use it.</pre>
+<p class="banner-sub" data-i18n="zero_doc_sub">Paste this single sentence into VS Code Copilot or OpenCode. Your agent will auto-discover the central repository, configure MCP non-destructively, slim resident skill bloat, and introduce itself:</p>
+<pre id="zero-doc-prompt" class="prompt-box" data-prompt-en="{prompt_en_attr}" data-prompt-zh="{prompt_zh_attr}">{prompt_en_text}</pre>
 </div>
 </section>
 
 <section class="section-block quickstart" aria-label="Enterprise Environment Quickstart">
 <div class="section-header">
-<h2>Enterprise Client Rollout</h2>
-<span>Requires only existing GitHub credentials · Non-destructive MCP config merge</span>
+<h2 data-i18n="quickstart_title">Enterprise Client Rollout</h2>
+<span data-i18n="quickstart_sub">One-line remote bootstrap · No git clone needed · Non-destructive MCP config merge</span>
 </div>
 <div class="guides">
 <article class="guide-card">
 <div class="guide-head">
-<h3>1. VS Code Copilot (Windows / macOS)</h3>
-<button type="button" class="copy-btn" data-copy-target="cmd-copilot">Copy</button>
+<h3 data-i18n="guide1_title">1. VS Code Copilot (Windows / macOS)</h3>
+<button type="button" class="copy-btn" data-copy-target="cmd-copilot" data-i18n="copy_cmd">Copy</button>
 </div>
-<p>Downloads static binary, installs the single <code>.github/skills/skill-ops</code> router, and merges <code>skillharbor</code> into <code>.vscode/mcp.json</code>:</p>
-<pre id="cmd-copilot" class="cmd-code">powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1 -HostName &lt;ghe-host&gt; -Agent copilot -Adopt</pre>
-<p class="guide-foot"><strong>Zero context bloat:</strong> Prompt-only skills execute directly in memory without cluttering <code>.github/skills</code>.</p>
+<p data-i18n-html="guide1_desc">Fetches <code>bootstrap.ps1</code> directly without cloning, installs the single <code>.github/skills/skill-ops</code> router, and merges <code>skillharbor</code> into <code>.vscode/mcp.json</code>:</p>
+<pre id="cmd-copilot" class="cmd-code">{cmd_copilot}</pre>
+<p class="guide-foot" data-i18n-html="guide1_foot"><strong>Zero context bloat:</strong> Prompt-only skills execute directly in memory without cluttering <code>.github/skills</code>.</p>
 </article>
 
 <article class="guide-card">
 <div class="guide-head">
-<h3>2. Google Cloud (GCP) OpenCode</h3>
-<button type="button" class="copy-btn" data-copy-target="cmd-gcp">Copy</button>
+<h3 data-i18n="guide2_title">2. Google Cloud (GCP) OpenCode</h3>
+<button type="button" class="copy-btn" data-copy-target="cmd-gcp" data-i18n="copy_cmd">Copy</button>
 </div>
-<p>Auto-discovers the <code>skillharbor</code> catalog, installs <code>.opencode/skills/skill-ops</code>, and merges <code>opencode.json</code>:</p>
-<pre id="cmd-gcp" class="cmd-code">HARBOR_GITHUB_HOST=&lt;ghe-host&gt; bash scripts/bootstrap.sh --agent opencode --adopt</pre>
-<p class="guide-foot"><strong>Compliance lock:</strong> Ask <code>"Use only [Corp-Audited] skills to review this PR"</code> to enforce <code>tier="corp"</code>.</p>
+<p data-i18n-html="guide2_desc">Streams <code>bootstrap.sh</code> directly without cloning, installs <code>.opencode/skills/skill-ops</code>, and merges <code>opencode.json</code>:</p>
+<pre id="cmd-gcp" class="cmd-code">{cmd_gcp}</pre>
+<p class="guide-foot" data-i18n-html="guide2_foot"><strong>Compliance lock:</strong> Ask <code>"Use only [Corp-Audited] skills to review this PR"</code> to enforce <code>tier="corp"</code>.</p>
 </article>
 
 <article class="guide-card">
 <div class="guide-head">
-<h3>3. Proxy-Whitelist Linux OpenCode</h3>
-<button type="button" class="copy-btn" data-copy-target="cmd-airgap">Copy</button>
+<h3 data-i18n="guide3_title">3. Proxy-Whitelist Linux OpenCode</h3>
+<button type="button" class="copy-btn" data-copy-target="cmd-airgap" data-i18n="copy_cmd">Copy</button>
 </div>
-<p>For NIC-isolated Linux VMs reaching intranet GHE via host proxy whitelist and custom enterprise root CA (<code>HARBOR_CA_BUNDLE</code>):</p>
-<pre id="cmd-airgap" class="cmd-code">export HTTPS_PROXY=http://&lt;host-proxy:port&gt;
-export HARBOR_NETWORK_MODE=proxy-whitelist
-export HARBOR_GITHUB_HOST=&lt;ghe-host&gt;
-bash scripts/bootstrap.sh --agent opencode --adopt</pre>
-<p class="guide-foot"><strong>Deterministic guard:</strong> Blocks skills requiring public internet or missing local runtimes before execution.</p>
+<p data-i18n-html="guide3_desc">For NIC-isolated Linux VMs reaching intranet GHE via host proxy whitelist and custom enterprise root CA (<code>HARBOR_CA_BUNDLE</code>) without cloning:</p>
+<pre id="cmd-airgap" class="cmd-code">{cmd_airgap}</pre>
+<p class="guide-foot" data-i18n-html="guide3_foot"><strong>Deterministic guard:</strong> Blocks skills requiring public internet or missing local runtimes before execution.</p>
 </article>
 </div>
 </section>
 
 <section class="gap">
 <div class="gap-row">
-<p>Can't find the capability your workflow needs? Submit a request to the central catalog backlog.</p>
-<a id="gap-link" class="btn-outlined" href="{issue_url}" target="_blank" rel="noopener">Submit a Skill Gap Issue</a>
+<p data-i18n="gap_prompt">Can't find the capability your workflow needs? Submit a request to the central catalog backlog.</p>
+<a id="gap-link" class="btn-outlined" data-i18n="gap_cta" href="{issue_url}" target="_blank" rel="noopener">Submit a Skill Gap Issue</a>
 </div>
 </section>
 
 <footer class="footer">
-<span>{skills} skills · {sources} sources · powered by skillharbor</span>
-<span>SkillHarbor Design Principles · Reuse Before Rebuild · Load Only What You Need</span>
+<span id="footer-stats" data-skills="{skills}" data-sources="{sources}">{skills} skills · {sources} sources · powered by skillharbor</span>
+<span data-i18n="footer_principles">SkillHarbor Design Principles · Reuse Before Rebuild · Load Only What You Need</span>
 </footer>
 </main>
 <script>window.__HARBOR_CFG__ = {cfg_json};</script>
@@ -486,9 +826,15 @@ bash scripts/bootstrap.sh --agent opencode --adopt</pre>
 "#,
         brand_mark = BRAND_MARK_SVG,
         chips = chips,
-        issue_url = escape_html(issue_url),
-        skills = index.docs.len(),
-        sources = unique_sources(&index.docs),
+        issue_url = escape_html(&target.issue_url),
+        skills = skills,
+        sources = sources,
+        prompt_en_attr = escape_html(ZERO_DOC_PROMPT_EN),
+        prompt_zh_attr = escape_html(ZERO_DOC_PROMPT_ZH),
+        prompt_en_text = escape_text(ZERO_DOC_PROMPT_EN),
+        cmd_copilot = escape_text(&cmd_copilot),
+        cmd_gcp = escape_text(&cmd_gcp),
+        cmd_airgap = escape_text(&cmd_airgap),
         cfg_json = cfg_json,
     );
     Ok(html)
@@ -540,7 +886,7 @@ fn render_doc_page(doc: &StaticDoc, entry: &CatalogEntry, raw_skill: &str) -> St
 
     let render_chips = |values: &[String]| {
         if values.is_empty() {
-            "<span class=\"muted\">None declared</span>".to_string()
+            "<span class=\"muted\" data-i18n=\"none_declared\">None declared</span>".to_string()
         } else {
             values
                 .iter()
@@ -588,17 +934,18 @@ fn render_doc_page(doc: &StaticDoc, entry: &CatalogEntry, raw_skill: &str) -> St
 {brand_mark}
 <span class="brand-wordmark">skillharbor</span>
 <span class="brand-divider"></span>
-<span class="brand-subtitle">Enterprise Agent Skill Registry</span>
+<span class="brand-subtitle" data-i18n="brand_subtitle">Enterprise Agent Skill Registry</span>
 </a>
 <div class="topbar-actions">
-<span class="brand-pill">Code: skillharbor</span>
+<span class="brand-pill" data-i18n="code_pill">Code: skillharbor</span>
+<button type="button" id="lang-toggle" class="lang-btn" aria-label="Switch language (Chinese / English)" title="Switch language"><span class="lang-opt" data-lang-opt="zh">中文</span><span class="lang-sep"> / </span><span class="lang-opt active" data-lang-opt="en">EN</span></button>
 </div>
 </div>
 </nav>
 
 <main class="container">
 <header class="detail-hero">
-<a class="back-link" href="../../index.html">&larr; Back to skillharbor Catalog</a>
+<a class="back-link" data-i18n="back_catalog" href="../../index.html">&larr; Back to skillharbor Catalog</a>
 <h1>{name}</h1>
 <p class="description">{description}</p>
 <div class="badges">
@@ -609,37 +956,38 @@ fn render_doc_page(doc: &StaticDoc, entry: &CatalogEntry, raw_skill: &str) -> St
 <div class="detail-grid">
 <div>
 <section class="panel usage">
-<h2>MCP On-Demand Execution Flow</h2>
+<h2 data-i18n="detail_usage_title">MCP On-Demand Execution Flow</h2>
 <pre class="usage-code"><code>{usage}</code></pre>
 </section>
 
 <section class="panel skill-md">
-<h2>Canonical SKILL.md Specification</h2>
+<h2 data-i18n="detail_spec_title">Canonical SKILL.md Specification</h2>
 <pre class="skill-content">{raw}</pre>
 </section>
 </div>
 
 <aside>
 <section class="panel detail">
-<h2>Provenance &amp; Integrity</h2>
+<h2 data-i18n="detail_provenance_title">Provenance &amp; Integrity</h2>
 <table class="meta-table">
-<tr><th>Version</th><td>{version}</td></tr>
-<tr><th>License</th><td>{license}</td></tr>
-<tr><th>SHA-256</th><td>{content_hash}</td></tr>
-<tr><th>Synced At</th><td>{synced_at}</td></tr>
-<tr><th>Path</th><td>{path}</td></tr>
+<tr><th data-i18n="meta_version">Version</th><td>{version}</td></tr>
+<tr><th data-i18n="meta_license">License</th><td>{license}</td></tr>
+<tr><th data-i18n="meta_sha256">SHA-256</th><td>{content_hash}</td></tr>
+<tr><th data-i18n="meta_synced_at">Synced At</th><td>{synced_at}</td></tr>
+<tr><th data-i18n="meta_path">Path</th><td>{path}</td></tr>
 </table>
 </section>
 
 <section class="panel chips-section">
-<h2>Triggers</h2>
+<h2 data-i18n="detail_triggers_title">Triggers</h2>
 <div class="chips" style="margin-bottom:14px;">{triggers}</div>
-<h2>Scenarios</h2>
+<h2 data-i18n="detail_scenarios_title">Scenarios</h2>
 <div class="chips">{scenarios}</div>
 </section>
 </aside>
 </div>
 </main>
+{i18n_script}
 </body>
 </html>
 "#,
@@ -656,6 +1004,7 @@ fn render_doc_page(doc: &StaticDoc, entry: &CatalogEntry, raw_skill: &str) -> St
         path = escape_text(&entry.path),
         usage = usage,
         raw = escape_html(raw_skill),
+        i18n_script = DOC_PAGE_I18N_SCRIPT,
     )
 }
 
@@ -677,7 +1026,7 @@ pub fn build_site(repo_root: &Path, out_dir: &Path) -> Result<SiteStats, SiteErr
     let entries: Vec<&CatalogEntry> = manifest.entries.iter().filter(|e| is_indexed(e)).collect();
     let index = build_index_from_entries(&entries, now_unix());
     let scenarios = load_scenarios(repo_root);
-    let issue_url = resolve_issue_url(repo_root);
+    let target = resolve_repo_target(repo_root);
 
     std::fs::create_dir_all(out_dir)?;
 
@@ -689,7 +1038,7 @@ pub fn build_site(repo_root: &Path, out_dir: &Path) -> Result<SiteStats, SiteErr
     std::fs::write(out_dir.join("style.css"), STYLE_CSS)?;
     std::fs::write(
         out_dir.join("index.html"),
-        render_index_html(&index, &scenarios, &issue_url)?,
+        render_index_html(&index, &scenarios, &target)?,
     )?;
 
     for (doc, entry) in index.docs.iter().zip(entries.iter()) {
@@ -724,6 +1073,8 @@ mod unit {
         assert_eq!(file.scenarios.len(), 1);
         assert_eq!(file.scenarios[0].id, "x");
         assert_eq!(file.scenarios[0].keywords, ["a", "b"]);
+        assert_eq!(file.scenarios[0].name_zh, None);
+        assert_eq!(file.scenarios[0].description_zh, None);
     }
 
     #[test]
