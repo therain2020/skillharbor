@@ -15,7 +15,7 @@ set -euo pipefail
 AGENT="${HARBOR_AGENT:-opencode}"
 SCOPE="${HARBOR_SCOPE:-project}"
 CATALOG_REPO="${HARBOR_ORG_REPO:-}"
-GITHUB_HOST="${HARBOR_GITHUB_HOST:-github.com}"
+GITHUB_HOST="${HARBOR_GITHUB_HOST:-}"
 HARBOR_HOME="${HARBOR_HOME:-$HOME/.harbor}"
 BIN_DIR="${HARBOR_BIN_DIR:-$HARBOR_HOME/bin}"
 CATALOG_DIR="${HARBOR_CATALOG_DIR:-$HARBOR_HOME/catalog-repo}"
@@ -37,6 +37,60 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
   esac
 done
+
+detect_github_host() {
+  local gh_hosts="${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/gh}/hosts.yml"
+  if [[ -f "$gh_hosts" ]]; then
+    local line key
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%$'\r'}"
+      # Only inspect top-level YAML keys (no leading whitespace, not a comment).
+      if [[ "$line" =~ ^([^[:space:]#].*):[[:space:]]*(#.*)?$ ]]; then
+        key="${BASH_REMATCH[1]}"
+        key="${key#"${key%%[![:space:]]*}"}"
+        key="${key%"${key##*[![:space:]]}"}"
+        key="${key#\"}"
+        key="${key%\"}"
+        key="${key#\'}"
+        key="${key%\'}"
+        if [[ -n "$key" && "$key" != "github.com" && "$key" != "www.github.com" ]]; then
+          printf '%s\n' "$key"
+          return 0
+        fi
+      fi
+    done < "$gh_hosts"
+  fi
+
+  local remote_url=""
+  if command -v git >/dev/null 2>&1; then
+    remote_url="$(git remote get-url origin 2>/dev/null || true)"
+  fi
+  if [[ -n "$remote_url" ]]; then
+    local host=""
+    if [[ "$remote_url" =~ ^https?://([^@/]+@)?([^/:]+(:[0-9]+)?)(/.*)?$ ]]; then
+      host="${BASH_REMATCH[2]}"
+    elif [[ "$remote_url" =~ ^(ssh|git)://([^@/]+@)?([^/:]+)(:[0-9]+)?(/.*)?$ ]]; then
+      host="${BASH_REMATCH[3]}"
+    elif [[ "$remote_url" =~ ^([^@/]+@)?([^/:]+): ]]; then
+      local candidate="${BASH_REMATCH[2]}"
+      # Ignore Windows drive letters like C:\repo or C:/repo.
+      if [[ ! "$candidate" =~ ^[A-Za-z]$ ]]; then
+        host="$candidate"
+      fi
+    fi
+    if [[ -n "$host" ]]; then
+      printf '%s\n' "$host"
+      return 0
+    fi
+  fi
+
+  printf '%s\n' "github.com"
+}
+
+if [[ -z "$GITHUB_HOST" ]]; then
+  GITHUB_HOST="$(detect_github_host)"
+  echo "[skillharbor] Auto-detected GitHub host: ${GITHUB_HOST}"
+fi
 
 if [[ -n "$CA_BUNDLE" ]]; then
   export HARBOR_CA_BUNDLE="$CA_BUNDLE"
@@ -110,16 +164,21 @@ fi
 
 # 2. Clone or fast-forward central catalog repo using user's own GitHub credentials
 REPO_URL="https://${GITHUB_HOST}/${CATALOG_REPO}.git"
-GIT_TLS_ARGS=()
+GIT_ARGS=()
 if [[ -n "${HARBOR_CA_BUNDLE:-}" && -f "${HARBOR_CA_BUNDLE}" ]]; then
-  GIT_TLS_ARGS=(-c "http.sslCAInfo=${HARBOR_CA_BUNDLE}")
+  GIT_ARGS+=(-c "http.sslCAInfo=${HARBOR_CA_BUNDLE}")
+fi
+if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+  # Keep auth header transient via command-line -c so it is never persisted to .git/config.
+  export GIT_TERMINAL_PROMPT=0
+  GIT_ARGS+=(-c "http.extraHeader=Authorization: Bearer ${GITHUB_TOKEN}")
 fi
 if [[ -d "$CATALOG_DIR/.git" ]]; then
   echo "[skillharbor] Updating central catalog at ${CATALOG_DIR} ..."
-  git "${GIT_TLS_ARGS[@]}" -C "$CATALOG_DIR" pull --ff-only
+  git ${GIT_ARGS[@]+"${GIT_ARGS[@]}"} -C "$CATALOG_DIR" pull --ff-only
 else
   echo "[skillharbor] Cloning central catalog ${REPO_URL} ..."
-  git "${GIT_TLS_ARGS[@]}" clone --depth 1 "$REPO_URL" "$CATALOG_DIR"
+  git ${GIT_ARGS[@]+"${GIT_ARGS[@]}"} clone --depth 1 "$REPO_URL" "$CATALOG_DIR"
 fi
 
 # 3. Install Meta-Skill (skill-ops) into target agent directory

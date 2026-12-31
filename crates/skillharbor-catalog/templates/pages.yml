@@ -15,9 +15,6 @@ concurrency:
   group: pages
   cancel-in-progress: true
 
-env:
-  HARBOR_BIN_URL: "https://github.com/therain2020/skillharbor/releases/latest/download/harbor-linux-x64"
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,21 +23,31 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install harbor
+        env:
+          HARBOR_BIN_URL: ${{ vars.HARBOR_BIN_URL || 'https://github.com/therain2020/skillharbor/releases/latest/download/harbor-linux-x64' }}
+          HTTPS_PROXY: ${{ vars.HTTPS_PROXY }}
+          HARBOR_CA_BUNDLE: ${{ vars.HARBOR_CA_BUNDLE }}
+          GH_TOKEN: ${{ secrets.SYNC_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
-          curl -fsSL "${HARBOR_BIN_URL}" -o /usr/local/bin/harbor
+          CURL_ARGS=(-fsSL)
+          if [ -n "${HARBOR_CA_BUNDLE:-}" ] && [ -f "${HARBOR_CA_BUNDLE}" ]; then
+            CURL_ARGS+=(--cacert "${HARBOR_CA_BUNDLE}")
+          fi
+          case "${HARBOR_BIN_URL}" in
+            https://github.com/*|http://github.com/*|https://www.github.com/*|https://objects.githubusercontent.com/*)
+              ;;
+            *)
+              if [ -n "${GH_TOKEN:-}" ]; then
+                CURL_ARGS+=(-H "Authorization: Bearer ${GH_TOKEN}")
+              fi
+              ;;
+          esac
+          curl "${CURL_ARGS[@]}" "${HARBOR_BIN_URL}" -o /usr/local/bin/harbor
           chmod +x /usr/local/bin/harbor
           harbor --version
 
-      # `harbor build-site` ships in 0.0.9; until then emit a placeholder page.
       - name: Build site
-        run: |
-          if harbor build-site --help >/dev/null 2>&1; then
-            harbor build-site --out site
-          else
-            echo "harbor build-site is not available in this release yet"
-            mkdir -p site
-            printf '<!doctype html><html><body><h1>skillharbor portal pending</h1></body></html>\n' > site/index.html
-          fi
+        run: harbor build-site --out site
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
