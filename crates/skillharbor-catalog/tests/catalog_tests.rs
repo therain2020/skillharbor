@@ -1110,3 +1110,199 @@ fn multitier_same_name_skills_coexist_in_manifest_and_static_index() {
         assert_eq!(entry.revoked_reason.as_deref(), Some("global recall"));
     }
 }
+
+#[test]
+fn catalog_hash_populated_for_materialized_entries_none_for_restricted_and_idempotent() {
+    let repo = TempDir::new().unwrap();
+    let corp_src = TempDir::new().unwrap();
+    let team_src = TempDir::new().unwrap();
+    let secret_src = TempDir::new().unwrap();
+
+    write_body_skill(
+        corp_src.path(),
+        "shared",
+        "shared",
+        "Shared corp skill",
+        "CORP SHARED BODY",
+    );
+    write_body_skill(
+        team_src.path(),
+        "shared",
+        "shared",
+        "Shared team skill",
+        "TEAM SHARED BODY",
+    );
+    write_body_skill(
+        secret_src.path(),
+        "shared",
+        "shared",
+        "Shared secret skill",
+        "SECRET SHARED BODY",
+    );
+    write_body_skill(
+        secret_src.path(),
+        "vault-only",
+        "vault-only",
+        "Restricted primary skill",
+        "VAULT SECRET BODY",
+    );
+
+    let cfg = cfg_with(vec![
+        SourceEntry {
+            tier: Some("corp".to_string()),
+            ..dir_source("corp-base", corp_src.path())
+        },
+        SourceEntry {
+            tier: Some("team".to_string()),
+            ..dir_source("team-beta", team_src.path())
+        },
+        SourceEntry {
+            tier: Some("dept".to_string()),
+            ..restricted_source("secret-dept", secret_src.path())
+        },
+    ]);
+    let opts = SyncOptions::new(repo.path().to_path_buf());
+
+    let plan = plan_sync(&cfg, &opts).unwrap();
+    apply_sync(&cfg, &plan, &opts).unwrap();
+
+    let manifest = load_manifest(repo.path()).unwrap();
+
+    let primary = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "shared")
+        .unwrap();
+    let expected_primary_dir_hash =
+        skillharbor_core::hash::hash_directory(&repo.path().join("catalog/shared")).unwrap();
+    assert_eq!(
+        primary.catalog_hash.as_deref(),
+        Some(expected_primary_dir_hash.as_str())
+    );
+    assert_eq!(
+        primary.expected_installed_hash(),
+        expected_primary_dir_hash.as_str()
+    );
+    assert_ne!(
+        primary.content_hash, expected_primary_dir_hash,
+        "content_hash preserves upstream source hash while catalog_hash hashes materialized dir"
+    );
+
+    let open_variant = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "shared--team-beta")
+        .unwrap();
+    let expected_variant_dir_hash = skillharbor_core::hash::hash_directory(
+        &repo.path().join("catalog/_variants/team-beta--shared"),
+    )
+    .unwrap();
+    assert_eq!(
+        open_variant.catalog_hash.as_deref(),
+        Some(expected_variant_dir_hash.as_str())
+    );
+    assert_eq!(
+        open_variant.expected_installed_hash(),
+        expected_variant_dir_hash.as_str()
+    );
+
+    let restricted_variant = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "shared--secret-dept")
+        .unwrap();
+    assert_eq!(restricted_variant.catalog_hash, None);
+    assert_eq!(
+        restricted_variant.expected_installed_hash(),
+        restricted_variant.content_hash.as_str()
+    );
+
+    let restricted_primary = manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "vault-only")
+        .unwrap();
+    assert_eq!(restricted_primary.catalog_hash, None);
+    assert_eq!(
+        restricted_primary.expected_installed_hash(),
+        restricted_primary.content_hash.as_str()
+    );
+
+    // Repeat sync must remain completely idempotent (0 changes).
+    let plan2 = plan_sync(&cfg, &opts).unwrap();
+    assert!(
+        plan2.changes.iter().all(|c| c.kind == "unchanged"),
+        "expected idempotent plan, got: {:?}",
+        plan2.changes
+    );
+    let stats2 = apply_sync(&cfg, &plan2, &opts).unwrap();
+    assert_eq!(
+        stats2.added + stats2.changed + stats2.renamed + stats2.removed,
+        0
+    );
+}
+
+#[test]
+fn build_git_command_sets_non_interactive_ca_and_bearer_auth() {
+    let ca = Path::new("/etc/ssl/certs/corp-root.pem");
+    let cmd = build_git_command(Some("ghp_test_token_123"), Some(ca));
+
+    let envs: Vec<(String, Option<String>)> = cmd
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|val| val.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert!(
+        envs.iter()
+            .any(|(k, v)| k == "GIT_TERMINAL_PROMPT" && v.as_deref() == Some("0")),
+        "missing GIT_TERMINAL_PROMPT=0 in {envs:?}"
+    );
+    assert!(
+        envs.iter()
+            .any(|(k, v)| k == "GCM_INTERACTIVE" && v.as_deref() == Some("never")),
+        "missing GCM_INTERACTIVE=never in {envs:?}"
+    );
+
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args,
+        vec![
+            "-c".to_string(),
+            format!("http.sslCAInfo={}", ca.display()),
+            "-c".to_string(),
+            "http.extraHeader=Authorization: Bearer ghp_test_token_123".to_string(),
+        ]
+    );
+
+    let minimal = build_git_command(Some("   "), None);
+    let minimal_args: Vec<String> = minimal
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        minimal_args.is_empty(),
+        "empty token and no CA should emit no -c flags, got: {minimal_args:?}"
+    );
+    let minimal_envs: Vec<(String, Option<String>)> = minimal
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|val| val.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert!(minimal_envs
+        .iter()
+        .any(|(k, v)| k == "GIT_TERMINAL_PROMPT" && v.as_deref() == Some("0")));
+    assert!(minimal_envs
+        .iter()
+        .any(|(k, v)| k == "GCM_INTERACTIVE" && v.as_deref() == Some("never")));
+}

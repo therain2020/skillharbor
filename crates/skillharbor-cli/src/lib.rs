@@ -789,10 +789,55 @@ fn cmd_doctor() -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_verify_lock(repo: Option<PathBuf>, root: Option<PathBuf>, json: bool) -> Result<(), String> {
-    let root = resolve_root(root, Scope::Project)?;
-    let lock = list_installed(&root).map_err(|e| e.to_string())?;
-    let manifest = match repo.as_deref() {
+fn resolve_catalog_skill_dir(
+    repo: &Path,
+    ce: &skillharbor_catalog::catalog::CatalogEntry,
+) -> PathBuf {
+    let normalized = ce.path.trim().replace('\\', "/");
+    let rel_trimmed = normalized.trim_matches('/');
+    let rel_path = Path::new(rel_trimmed);
+    let is_safe = !rel_trimmed.is_empty()
+        && !rel_path.is_absolute()
+        && rel_path.components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        });
+    if is_safe {
+        let candidate = repo.join(rel_trimmed);
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    repo.join(skillharbor_catalog::catalog::CATALOG_DIR)
+        .join(&ce.name)
+}
+
+fn expected_catalog_hash_for_verify(
+    repo: &Path,
+    ce: &skillharbor_catalog::catalog::CatalogEntry,
+) -> String {
+    if let Some(hash) = ce.catalog_hash.as_deref().filter(|s| !s.is_empty()) {
+        return hash.to_string();
+    }
+    if !ce.visibility.trim().eq_ignore_ascii_case("restricted") {
+        let dir = resolve_catalog_skill_dir(repo, ce);
+        if dir.is_dir() {
+            if let Ok(hash) = hash_directory(&dir) {
+                return hash;
+            }
+        }
+    }
+    ce.expected_installed_hash().to_string()
+}
+
+fn evaluate_verify_lock(
+    repo: Option<&Path>,
+    root: &Path,
+) -> Result<(Vec<serde_json::Value>, usize), String> {
+    let lock = list_installed(root).map_err(|e| e.to_string())?;
+    let manifest = match repo {
         Some(r) => Some(skillharbor_catalog::catalog::load_manifest(r).map_err(|e| e.to_string())?),
         None => None,
     };
@@ -808,26 +853,26 @@ fn cmd_verify_lock(repo: Option<PathBuf>, root: Option<PathBuf>, json: bool) -> 
         let mut issues = Vec::new();
         if !abs.is_dir() {
             issues.push("missing_dir".to_string());
-            blocked += 1;
         } else if let Ok(actual) = hash_directory(&abs) {
             if actual != entry.content_hash {
                 issues.push(format!(
                     "hash_mismatch: expected {}, got {actual}",
                     entry.content_hash
                 ));
-                blocked += 1;
             }
         }
-        if let Some(ref m) = manifest {
+        if let (Some(repo_root), Some(m)) = (repo, manifest.as_ref()) {
             if let Some(ce) = m.entries.iter().find(|e| e.name == entry.name) {
                 if ce.revoked {
                     let reason = ce.revoked_reason.as_deref().unwrap_or("revoked upstream");
                     issues.push(format!("revoked: {reason}"));
-                    blocked += 1;
                 } else if ce.deprecated {
                     issues.push("deprecated".to_string());
-                } else if !ce.content_hash.is_empty() && ce.content_hash != entry.content_hash {
-                    issues.push("outdated".to_string());
+                } else {
+                    let expected = expected_catalog_hash_for_verify(repo_root, ce);
+                    if !expected.is_empty() && expected != entry.content_hash {
+                        issues.push("outdated".to_string());
+                    }
                 }
             }
         }
@@ -843,6 +888,9 @@ fn cmd_verify_lock(repo: Option<PathBuf>, root: Option<PathBuf>, json: bool) -> 
         } else {
             "ok"
         };
+        if matches!(status, "revoked" | "tampered") {
+            blocked += 1;
+        }
         reports.push(serde_json::json!({
             "name": entry.name,
             "status": status,
@@ -850,6 +898,12 @@ fn cmd_verify_lock(repo: Option<PathBuf>, root: Option<PathBuf>, json: bool) -> 
             "issues": issues,
         }));
     }
+    Ok((reports, blocked))
+}
+
+fn cmd_verify_lock(repo: Option<PathBuf>, root: Option<PathBuf>, json: bool) -> Result<(), String> {
+    let root = resolve_root(root, Scope::Project)?;
+    let (reports, blocked) = evaluate_verify_lock(repo.as_deref(), &root)?;
     if json {
         let out = serde_json::json!({
             "checked": reports.len(),
@@ -2374,5 +2428,145 @@ mod tests {
         let rejected_spark =
             Cli::try_parse_from(["harbor", "install", "local:.", "--agent", "spark"]);
         assert!(rejected_spark.is_err());
+    }
+
+    fn write_test_skill(root: &Path, dir_name: &str, skill_name: &str, body: &str) {
+        let dir = root.join(dir_name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = format!(
+            "---\nname: {skill_name}\ndescription: Test skill {skill_name}\nversion: 1.0.0\nlicense: MIT\ntriggers:\n  - {skill_name}\n---\n\n# {skill_name}\n\n{body}\n"
+        );
+        std::fs::write(dir.join(SKILL_FILE_NAME), text).unwrap();
+    }
+
+    #[test]
+    fn verify_lock_passes_after_sync_and_mcp_install_and_counts_blocked_once() {
+        use skillharbor_catalog::catalog::{
+            load_manifest, save_manifest, save_revoked, RevokedEntry, RevokedFile,
+        };
+        use skillharbor_catalog::sources::{SourceConfig, SourceEntry};
+
+        let td = tempfile::tempdir().unwrap();
+        let repo = td.path().join("central");
+        let root = td.path().join("project");
+        let home = td.path().join("home");
+        let corp_src = td.path().join("corp-src");
+        let team_src = td.path().join("team-src");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(root.join(".vscode")).unwrap();
+        std::fs::write(root.join(".vscode/mcp.json"), "{}\n").unwrap();
+
+        write_test_skill(&corp_src, "audit-guide", "audit-guide", "Corp audit guide.");
+        write_test_skill(&team_src, "audit-guide", "audit-guide", "Team audit guide.");
+
+        let cfg = SourceConfig {
+            sources: vec![
+                SourceEntry {
+                    name: "corp-base".to_string(),
+                    kind: "dir".to_string(),
+                    location: corp_src.to_string_lossy().to_string(),
+                    subpath: None,
+                    branch: "main".to_string(),
+                    visibility: "org".to_string(),
+                    team: Some("corp".to_string()),
+                    tier: Some("corp".to_string()),
+                    on_change: "commit".to_string(),
+                },
+                SourceEntry {
+                    name: "team-b".to_string(),
+                    kind: "dir".to_string(),
+                    location: team_src.to_string_lossy().to_string(),
+                    subpath: None,
+                    branch: "main".to_string(),
+                    visibility: "org".to_string(),
+                    team: Some("b".to_string()),
+                    tier: Some("team".to_string()),
+                    on_change: "commit".to_string(),
+                },
+            ],
+        };
+        let sync_opts = SyncOptions::new(repo.clone());
+        let plan = plan_sync(&cfg, &sync_opts).unwrap();
+        apply_sync(&cfg, &plan, &sync_opts).unwrap();
+
+        let mcp_cfg = ServerConfig {
+            catalog_repo: repo.clone(),
+            root: root.clone(),
+            home,
+            github_token: None,
+            actor: "mcp".to_string(),
+        };
+        skillharbor_mcp::ops::op_install(&mcp_cfg, "audit-guide", None, None).unwrap();
+        skillharbor_mcp::ops::op_install(&mcp_cfg, "audit-guide--team-b", None, None).unwrap();
+
+        // 1. Fresh install right after sync passes verify-lock cleanly (blocked == 0, status == "ok").
+        let (reports, blocked) = evaluate_verify_lock(Some(&repo), &root).unwrap();
+        assert_eq!(blocked, 0, "unexpected blockers: {reports:?}");
+        assert_eq!(reports.len(), 2);
+        for r in &reports {
+            assert_eq!(r["status"], "ok", "unexpected report: {r:?}");
+            assert!(r["issues"].as_array().unwrap().is_empty());
+        }
+        assert!(cmd_verify_lock(Some(repo.clone()), Some(root.clone()), false).is_ok());
+
+        // 2. Legacy manifest compatibility: catalog_hash == None still passes when catalog dir exists.
+        let mut legacy_manifest = load_manifest(&repo).unwrap();
+        for e in &mut legacy_manifest.entries {
+            e.catalog_hash = None;
+        }
+        save_manifest(&repo, &legacy_manifest).unwrap();
+        let (legacy_reports, legacy_blocked) = evaluate_verify_lock(Some(&repo), &root).unwrap();
+        assert_eq!(
+            legacy_blocked, 0,
+            "legacy manifest failed: {legacy_reports:?}"
+        );
+        assert!(legacy_reports.iter().all(|r| r["status"] == "ok"));
+
+        // 3. Single skill both tampered on disk AND revoked in catalog counts as blocked == 1 (not 2).
+        let tampered_md = root.join(".github/skills/audit-guide/SKILL.md");
+        let mut text = std::fs::read_to_string(&tampered_md).unwrap();
+        text.push_str("\nTAMPERED LINE\n");
+        std::fs::write(&tampered_md, text).unwrap();
+
+        save_revoked(
+            &repo,
+            &RevokedFile {
+                revoked: vec![RevokedEntry {
+                    name: "audit-guide".to_string(),
+                    reason: Some("security incident".to_string()),
+                    revoked_at: 10,
+                    source: Some("corp-base".to_string()),
+                }],
+            },
+        )
+        .unwrap();
+        let plan2 = plan_sync(&cfg, &sync_opts).unwrap();
+        apply_sync(&cfg, &plan2, &sync_opts).unwrap();
+
+        let (reports_after, blocked_after) = evaluate_verify_lock(Some(&repo), &root).unwrap();
+        assert_eq!(
+            blocked_after, 1,
+            "tampered + revoked single skill must count as 1 blocker, got: {reports_after:?}"
+        );
+        let primary_report = reports_after
+            .iter()
+            .find(|r| r["name"] == "audit-guide")
+            .unwrap();
+        assert_eq!(primary_report["status"], "revoked");
+        let issues: Vec<&str> = primary_report["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(issues.iter().any(|i| i.starts_with("hash_mismatch:")));
+        assert!(issues.iter().any(|i| i.starts_with("revoked:")));
+
+        let err = cmd_verify_lock(Some(repo), Some(root), false).unwrap_err();
+        assert!(
+            err.contains("1 skill verification blocker(s)"),
+            "unexpected error: {err}"
+        );
     }
 }

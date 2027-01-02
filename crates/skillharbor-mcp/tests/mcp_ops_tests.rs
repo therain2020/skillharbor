@@ -120,6 +120,7 @@ fn entry(
         source_path: Some(format!("skills/{name}")),
         source_commit: Some("deadbeef".to_string()),
         content_hash: format!("sha256:{name}-hash"),
+        catalog_hash: None,
         team: Some("core".to_string()),
         tier: Some("team".to_string()),
         visibility: visibility.to_string(),
@@ -1001,6 +1002,338 @@ fn adopt_local_skills_include_global_adopts_both_and_keeps_skill_ops() {
     .unwrap();
     assert_eq!(dedup_report.adopted, vec!["dedup-skill".to_string()]);
     assert_eq!(dedup_report.removed_dirs.len(), 1);
+}
+
+#[test]
+fn sync_then_mcp_install_primary_and_variant_closes_hash_integrity_and_list_ok() {
+    use skillharbor_catalog::sources::{SourceConfig, SourceEntry};
+    use skillharbor_catalog::sync::{apply_sync, plan_sync, SyncOptions};
+    use skillharbor_core::hash::hash_directory;
+
+    let td = tempfile::tempdir().unwrap();
+    let repo = td.path().join("central");
+    let root = td.path().join("project");
+    let home = td.path().join("home");
+    let corp_src = td.path().join("corp-src");
+    let team_src = td.path().join("team-src");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(root.join(".vscode")).unwrap();
+    std::fs::write(root.join(".vscode/mcp.json"), "{}\n").unwrap();
+
+    write_skill(
+        &corp_src,
+        "pr-review",
+        "Corporate PR review standard",
+        &["pr", "review"],
+        "# Corp PR Review\n\nPrimary body.",
+    );
+    write_skill(
+        &team_src,
+        "pr-review",
+        "Team security PR review checklist",
+        &["pr", "security"],
+        "# Team PR Review\n\nVariant body.",
+    );
+
+    let cfg_sources = SourceConfig {
+        sources: vec![
+            SourceEntry {
+                name: "corp-base".to_string(),
+                kind: "dir".to_string(),
+                location: corp_src.to_string_lossy().to_string(),
+                subpath: None,
+                branch: "main".to_string(),
+                visibility: "org".to_string(),
+                team: Some("corp".to_string()),
+                tier: Some("corp".to_string()),
+                on_change: "commit".to_string(),
+            },
+            SourceEntry {
+                name: "team-sec".to_string(),
+                kind: "dir".to_string(),
+                location: team_src.to_string_lossy().to_string(),
+                subpath: None,
+                branch: "main".to_string(),
+                visibility: "org".to_string(),
+                team: Some("sec".to_string()),
+                tier: Some("team".to_string()),
+                on_change: "commit".to_string(),
+            },
+        ],
+    };
+    let sync_opts = SyncOptions::new(repo.clone());
+    let plan = plan_sync(&cfg_sources, &sync_opts).unwrap();
+    apply_sync(&cfg_sources, &plan, &sync_opts).unwrap();
+    skillharbor_site::write_static_artifacts(&repo).unwrap();
+
+    let server_cfg = ServerConfig {
+        catalog_repo: repo.clone(),
+        root: root.clone(),
+        home,
+        github_token: None,
+        actor: "mcp".to_string(),
+    };
+
+    ops::op_install(&server_cfg, "pr-review", None, None).unwrap();
+    ops::op_install(&server_cfg, "pr-review--team-sec", None, None).unwrap();
+
+    let manifest = load_manifest(&repo).unwrap();
+    let lock = list_installed(&root).unwrap();
+
+    for name in ["pr-review", "pr-review--team-sec"] {
+        let installed_dir = root.join(".github/skills").join(name);
+        let actual_installed_hash = hash_directory(&installed_dir).unwrap();
+        let locked = lock.find(name).expect("locked skill missing");
+        let ce = manifest
+            .entries
+            .iter()
+            .find(|e| e.name == name)
+            .expect("manifest entry missing");
+        assert_eq!(actual_installed_hash, locked.content_hash);
+        assert_eq!(locked.content_hash, ce.expected_installed_hash());
+        assert_eq!(
+            ce.catalog_hash.as_deref(),
+            Some(locked.content_hash.as_str())
+        );
+    }
+
+    let listed = ops::op_list(&server_cfg).unwrap();
+    let skills = listed["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), 2);
+    for s in skills {
+        assert_eq!(
+            s["status"], "ok",
+            "expected status=ok for {}, got {s:?}",
+            s["name"]
+        );
+    }
+
+    // Mutate upstream source and re-sync: op_list should now flag primary as outdated.
+    write_skill(
+        &corp_src,
+        "pr-review",
+        "Corporate PR review standard v2",
+        &["pr", "review"],
+        "# Corp PR Review\n\nUpdated body v2.",
+    );
+    let plan2 = plan_sync(&cfg_sources, &sync_opts).unwrap();
+    apply_sync(&cfg_sources, &plan2, &sync_opts).unwrap();
+    let listed2 = ops::op_list(&server_cfg).unwrap();
+    let primary_status = listed2["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "pr-review")
+        .unwrap()["status"]
+        .as_str()
+        .unwrap();
+    assert_eq!(primary_status, "outdated");
+}
+
+#[test]
+fn search_with_tier_recalls_team_doc_past_30_corp_docs() {
+    let td = tempfile::tempdir().unwrap();
+    let repo = td.path().join("central");
+    let root = td.path().join("project");
+    let home = td.path().join("home");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let catalog = repo.join("catalog");
+
+    let mut entries = Vec::new();
+    for i in 1..=35 {
+        let name = format!("corp-deploy-{i:02}");
+        write_skill(
+            &catalog,
+            &name,
+            "Kubernetes deploy pipeline automation guide",
+            &["kubernetes", "deploy", "pipeline"],
+            "# Corp Deploy\n\nStandard deployment.",
+        );
+        let mut ce = entry(
+            &name,
+            "Kubernetes deploy pipeline automation guide",
+            &["kubernetes", "deploy", "pipeline"],
+            &["deploy"],
+            "org",
+            false,
+        );
+        ce.source = "corp-platform".to_string();
+        ce.tier = Some("corp".to_string());
+        entries.push(ce);
+    }
+
+    write_skill(
+        &catalog,
+        "team-k8s-canary",
+        "Team canary deploy pipeline for kubernetes rollouts",
+        &["kubernetes", "deploy"],
+        "# Team Canary\n\nTeam rollout steps.",
+    );
+    let mut team_ce = entry(
+        "team-k8s-canary",
+        "Team canary deploy pipeline for kubernetes rollouts",
+        &["kubernetes", "deploy"],
+        &[],
+        "org",
+        false,
+    );
+    team_ce.source = "team-infra".to_string();
+    team_ce.tier = Some("team".to_string());
+    entries.push(team_ce);
+
+    save_manifest(
+        &repo,
+        &Manifest {
+            schema: 1,
+            generated_at: 1,
+            entries,
+        },
+    )
+    .unwrap();
+    skillharbor_site::write_static_artifacts(&repo).unwrap();
+
+    let cfg = ServerConfig {
+        catalog_repo: repo,
+        root,
+        home,
+        github_token: None,
+        actor: "mcp".to_string(),
+    };
+
+    let res =
+        ops::op_search_with_tier(&cfg, "kubernetes deploy pipeline", 5, Some("team")).unwrap();
+    let results = res["results"].as_array().unwrap();
+    assert!(
+        results
+            .iter()
+            .any(|r| r["name"] == "team-k8s-canary" && r["tier"] == "team"),
+        "expected team-k8s-canary to be recalled despite >30 corp docs, got: {results:?}"
+    );
+}
+
+#[test]
+fn adopt_preserves_variant_folder_name_and_prunes_lockfile() {
+    use skillharbor_core::hash::hash_directory;
+
+    let env = temp_cfg();
+    let variant_dir = env
+        .cfg
+        .catalog_repo
+        .join("catalog/_variants/corp-sec--pr-review");
+    std::fs::create_dir_all(&variant_dir).unwrap();
+    std::fs::write(
+        variant_dir.join("SKILL.md"),
+        "---\nname: pr-review\ndescription: Corp security PR review variant\nversion: \"1.0.0\"\n---\n\n# Corp Sec PR Review\n\nVariant-specific rules.\n",
+    )
+    .unwrap();
+
+    write_skill(
+        &env.cfg.catalog_repo.join("catalog"),
+        "pr-review",
+        "Primary PR review",
+        &["pr"],
+        "# Primary PR Review\n\nPrimary rules.",
+    );
+
+    let mut manifest = load_manifest(&env.cfg.catalog_repo).unwrap();
+    manifest.entries.push(entry(
+        "pr-review",
+        "Primary PR review",
+        &["pr"],
+        &[],
+        "org",
+        false,
+    ));
+    let mut variant_entry = entry(
+        "pr-review--corp-sec",
+        "Corp security PR review variant",
+        &["pr"],
+        &[],
+        "org",
+        false,
+    );
+    variant_entry.path = "catalog/_variants/corp-sec--pr-review".to_string();
+    manifest.entries.push(variant_entry);
+    save_manifest(&env.cfg.catalog_repo, &manifest).unwrap();
+
+    std::fs::create_dir_all(env.cfg.root.join(".vscode")).unwrap();
+    std::fs::write(env.cfg.root.join(".vscode/mcp.json"), "{}\n").unwrap();
+
+    ops::op_install(&env.cfg, "docx", None, None).unwrap();
+    ops::op_install(&env.cfg, "pr-review", None, None).unwrap();
+    ops::op_install(&env.cfg, "pr-review--corp-sec", None, None).unwrap();
+
+    let lock_before = list_installed(&env.cfg.root).unwrap();
+    assert!(lock_before.find("docx").is_some());
+    assert!(lock_before.find("pr-review").is_some());
+    assert!(lock_before.find("pr-review--corp-sec").is_some());
+
+    let report = adopt_local_skills(&AdoptOptions {
+        root: env.cfg.root.clone(),
+        home: env.cfg.home.clone(),
+        agent: Agent::Every,
+        keep: vec!["docx".to_string()],
+        include_global: false,
+        dry_run: false,
+    })
+    .unwrap();
+
+    assert!(
+        report.adopted.iter().any(|s| s == "pr-review"),
+        "missing primary pr-review in {:?}",
+        report.adopted
+    );
+    assert!(
+        report.adopted.iter().any(|s| s == "pr-review--corp-sec"),
+        "missing variant pr-review--corp-sec in {:?}",
+        report.adopted
+    );
+    assert_eq!(report.kept, vec!["docx".to_string()]);
+
+    let adopted_repo = env.cfg.home.join("adopted");
+    let adopted_manifest = load_manifest(&adopted_repo).unwrap();
+    let adopted_primary = adopted_manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "pr-review")
+        .expect("adopted primary missing");
+    let adopted_variant = adopted_manifest
+        .entries
+        .iter()
+        .find(|e| e.name == "pr-review--corp-sec")
+        .expect("adopted variant missing");
+    assert_eq!(
+        adopted_primary.catalog_hash.as_deref(),
+        Some(
+            hash_directory(&adopted_repo.join("catalog/pr-review"))
+                .unwrap()
+                .as_str()
+        )
+    );
+    assert_eq!(
+        adopted_variant.catalog_hash.as_deref(),
+        Some(
+            hash_directory(&adopted_repo.join("catalog/pr-review--corp-sec"))
+                .unwrap()
+                .as_str()
+        )
+    );
+
+    let lock_after = list_installed(&env.cfg.root).unwrap();
+    assert!(
+        lock_after.find("docx").is_some(),
+        "kept skill docx must stay in lockfile"
+    );
+    assert!(
+        lock_after.find("pr-review").is_none(),
+        "adopted primary pr-review should be pruned from lockfile"
+    );
+    assert!(
+        lock_after.find("pr-review--corp-sec").is_none(),
+        "adopted variant pr-review--corp-sec should be pruned from lockfile"
+    );
 }
 
 #[test]
