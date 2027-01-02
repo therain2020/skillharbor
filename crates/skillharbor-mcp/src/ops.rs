@@ -110,6 +110,21 @@ fn resolve_skill_dir(owning_repo: &Path, entry: &CatalogEntry, name: &str) -> (P
     )
 }
 
+fn expected_catalog_hash(catalog_repo: &Path, ce: &CatalogEntry) -> String {
+    if let Some(hash) = ce.catalog_hash.as_deref().filter(|s| !s.is_empty()) {
+        return hash.to_string();
+    }
+    if !is_restricted(ce) {
+        let (dir, _) = resolve_skill_dir(catalog_repo, ce, &ce.name);
+        if dir.is_dir() {
+            if let Ok(hash) = skillharbor_core::hash::hash_directory(&dir) {
+                return hash;
+            }
+        }
+    }
+    ce.expected_installed_hash().to_string()
+}
+
 fn search_index_path(repo: &Path) -> std::path::PathBuf {
     repo.join(skillharbor_catalog::catalog::INDEX_DIR)
         .join(SEARCH_INDEX_FILE)
@@ -237,17 +252,26 @@ pub fn op_search_with_tier(
         "search index not built: run `harbor static-index --repo <dir>`".to_string()
     })?;
     let index: StaticIndex = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    let fetch_k = if tier_filter.is_some() { 25 } else { k };
-    let mut combined_hits = search_static(&index, query, fetch_k);
+    let central_k = if tier_filter.is_some() {
+        index.docs.len().max(1)
+    } else {
+        k
+    };
+    let mut combined_hits = search_static(&index, query, central_k);
 
     // Merge adopted local skills index (`<home>/adopted/catalog/_index/search-index.json`) if present.
     let adopted_index_path = search_index_path(&adopted_repo_dir(&cfg.home));
     if adopted_index_path.is_file() {
         if let Ok(adopted_raw) = std::fs::read_to_string(&adopted_index_path) {
             if let Ok(adopted_idx) = serde_json::from_str::<StaticIndex>(&adopted_raw) {
+                let adopted_k = if tier_filter.is_some() {
+                    adopted_idx.docs.len().max(1)
+                } else {
+                    k
+                };
                 let seen_central: BTreeSet<String> =
                     combined_hits.iter().map(|h| h.name.clone()).collect();
-                for hit in search_static(&adopted_idx, query, fetch_k) {
+                for hit in search_static(&adopted_idx, query, adopted_k) {
                     if !seen_central.contains(&hit.name) {
                         combined_hits.push(hit);
                     }
@@ -478,11 +502,12 @@ pub fn op_load(cfg: &ServerConfig, name: &str) -> Result<Value, String> {
 
     let (out_name, description, version, license, allowed_tools, triggers) = match parsed {
         Some(m) => {
-            let resolved_name = if is_variant_entry(&entry) && m.name != entry.name {
-                entry.name.clone()
-            } else {
-                m.name
-            };
+            let resolved_name =
+                if (is_variant_entry(&entry) || from_adopted) && m.name != entry.name {
+                    entry.name.clone()
+                } else {
+                    m.name
+                };
             (
                 resolved_name,
                 m.description,
@@ -621,7 +646,7 @@ pub fn op_install(
     } else {
         let (dir, effective_rel) = resolve_skill_dir(&owning_repo, &entry, name);
         let mut skill_manifest = SkillManifest::from_path(&dir).map_err(|e| e.to_string())?;
-        if is_variant_entry(&entry) && skill_manifest.name != entry.name {
+        if (is_variant_entry(&entry) || from_adopted) && skill_manifest.name != entry.name {
             skill_manifest.name = entry.name.clone();
         }
         let source_rel = if from_adopted {
@@ -629,6 +654,8 @@ pub fn op_install(
         } else {
             effective_rel
         };
+        let actual_hash =
+            skillharbor_core::hash::hash_directory(&dir).map_err(|e| e.to_string())?;
         let fetched = FetchedSkill {
             manifest: skill_manifest,
             dir,
@@ -636,7 +663,7 @@ pub fn op_install(
                 path: source_rel.clone(),
             },
             source_commit: entry.source_commit.clone(),
-            content_hash: entry.content_hash.clone(),
+            content_hash: actual_hash,
         };
         let res = install_prepared(&fetched, &opts).map_err(|e| e.to_string())?;
         (res, source_rel)
@@ -685,12 +712,15 @@ pub fn op_list(cfg: &ServerConfig) -> Result<Value, String> {
             let (status, reason) = match catalog_entry {
                 Some(ce) if ce.revoked => ("revoked", ce.revoked_reason.clone()),
                 Some(ce) if ce.deprecated => ("deprecated", None),
-                Some(ce)
-                    if !ce.content_hash.is_empty() && ce.content_hash != entry.content_hash =>
-                {
-                    ("outdated", None)
+                Some(ce) => {
+                    let expected = expected_catalog_hash(&cfg.catalog_repo, ce);
+                    if !expected.is_empty() && expected != entry.content_hash {
+                        ("outdated", None)
+                    } else {
+                        ("ok", None)
+                    }
                 }
-                _ => ("ok", None),
+                None => ("ok", None),
             };
             json!({
                 "name": entry.name,

@@ -47,6 +47,8 @@ pub struct CatalogEntry {
     pub source_commit: Option<String>,
     pub content_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
     /// Governance tier: `corp` | `dept` | `team`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,6 +65,16 @@ pub struct CatalogEntry {
     pub revoked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_reason: Option<String>,
+}
+
+impl CatalogEntry {
+    /// Hash of the materialized catalog directory when available, falling back to `content_hash`.
+    pub fn expected_installed_hash(&self) -> &str {
+        self.catalog_hash
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.content_hash)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

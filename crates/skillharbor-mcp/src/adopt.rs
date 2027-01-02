@@ -234,15 +234,22 @@ pub fn adopt_local_skills(opts: &AdoptOptions) -> Result<AdoptReport, String> {
     });
 
     let mut adopted_names = BTreeSet::new();
+    let mut prune_names = BTreeSet::new();
     let mut removed_dirs = Vec::new();
 
     for (idx, (folder_name, src_dir)) in discovered.into_iter().enumerate() {
         let parsed = SkillManifest::from_path(&src_dir).ok();
-        let canonical_name = parsed
-            .as_ref()
-            .map(|m| m.name.trim().to_string())
-            .filter(|n| !n.is_empty() && !n.contains(['/', '\\']))
-            .unwrap_or_else(|| folder_name.clone());
+        let canonical_name = if folder_name.contains("--") {
+            folder_name.clone()
+        } else {
+            parsed
+                .as_ref()
+                .map(|m| m.name.trim().to_string())
+                .filter(|n| !n.is_empty() && !n.contains(['/', '\\']))
+                .unwrap_or_else(|| folder_name.clone())
+        };
+        prune_names.insert(canonical_name.clone());
+        prune_names.insert(folder_name.clone());
 
         if adopted_names.insert(canonical_name.clone()) {
             let dest_dir = adopted_catalog.join(&canonical_name);
@@ -271,7 +278,8 @@ pub fn adopt_local_skills(opts: &AdoptOptions) -> Result<AdoptReport, String> {
                 source_repo: None,
                 source_path: None,
                 source_commit: None,
-                content_hash,
+                content_hash: content_hash.clone(),
+                catalog_hash: Some(content_hash),
                 team: None,
                 tier: Some("local".to_string()),
                 visibility: "org".to_string(),
@@ -311,12 +319,12 @@ pub fn adopt_local_skills(opts: &AdoptOptions) -> Result<AdoptReport, String> {
     write_static_artifacts(&adopted_repo).map_err(|e| e.to_string())?;
 
     // Prune adopted skills from host skills-lock.json so lockfile reflects active pinned skills only.
-    prune_lockfile(&opts.root.join(LOCKFILE_NAME), &adopted_names);
+    prune_lockfile(&opts.root.join(LOCKFILE_NAME), &prune_names);
     if opts.include_global {
         let root_canon = std::fs::canonicalize(&opts.root).unwrap_or_else(|_| opts.root.clone());
         let home_canon = std::fs::canonicalize(&user_home).unwrap_or_else(|_| user_home.clone());
         if home_canon != root_canon {
-            prune_lockfile(&user_home.join(LOCKFILE_NAME), &adopted_names);
+            prune_lockfile(&user_home.join(LOCKFILE_NAME), &prune_names);
         }
     }
 

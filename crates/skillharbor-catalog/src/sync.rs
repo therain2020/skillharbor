@@ -1372,12 +1372,39 @@ fn is_hex_sha(s: &str) -> bool {
     (7..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn resolve_github_commit_via_git(location: &str, branch: &str) -> Option<String> {
+/// Builds a non-interactive `git` command hardened for enterprise GHE hosts, custom CA bundles,
+/// and transient Bearer-token auth (CLI `-c` flags only; never persisted to `.git/config`).
+pub fn build_git_command(token: Option<&str>, ca_bundle: Option<&Path>) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never");
+
+    if let Some(ca_path) = ca_bundle {
+        let mut opt = std::ffi::OsString::from("http.sslCAInfo=");
+        opt.push(ca_path.as_os_str());
+        cmd.arg("-c").arg(opt);
+    }
+
+    if let Some(token) = token.map(str::trim).filter(|t| !t.is_empty()) {
+        cmd.arg("-c")
+            .arg(format!("http.extraHeader=Authorization: Bearer {token}"));
+    }
+
+    cmd
+}
+
+fn resolve_github_commit_via_git(
+    location: &str,
+    branch: &str,
+    token: Option<&str>,
+) -> Option<String> {
     let web_base = skillharbor_core::github::github_web_base(None);
     let repo_url = format!("{web_base}/{location}.git");
     let ref_spec = format!("refs/heads/{branch}");
-    let out = std::process::Command::new("git")
+    let ca_bundle = skillharbor_core::github::active_ca_bundle();
+    let out = build_git_command(token, ca_bundle.as_deref())
         .args(["ls-remote", &repo_url, &ref_spec])
+        .stdin(std::process::Stdio::null())
         .output()
         .ok()?;
     if !out.status.success() {
@@ -1440,24 +1467,24 @@ fn resolve_github_commit(
 
     match api_attempt {
         Ok(sha) => Ok(sha),
-        Err(api_err) => resolve_github_commit_via_git(location, branch).ok_or(api_err),
+        Err(api_err) => resolve_github_commit_via_git(location, branch, token).ok_or(api_err),
     }
 }
 
-fn clone_via_git_fallback(location: &str, branch: &str, dest: &Path) -> Option<PathBuf> {
+fn clone_via_git_fallback(
+    location: &str,
+    branch: &str,
+    token: Option<&str>,
+    dest: &Path,
+) -> Option<PathBuf> {
     let web_base = skillharbor_core::github::github_web_base(None);
     let repo_url = format!("{web_base}/{location}.git");
     let clone_dir = dest.join("git-checkout");
-    let status = std::process::Command::new("git")
-        .args([
-            "clone",
-            "--depth",
-            "1",
-            "--branch",
-            branch,
-            &repo_url,
-            &clone_dir.to_string_lossy(),
-        ])
+    let ca_bundle = skillharbor_core::github::active_ca_bundle();
+    let status = build_git_command(token, ca_bundle.as_deref())
+        .args(["clone", "--depth", "1", "--branch", branch, &repo_url])
+        .arg(&clone_dir)
+        .stdin(std::process::Stdio::null())
         .status()
         .ok()?;
     if status.success() && clone_dir.is_dir() {
@@ -1511,7 +1538,7 @@ fn download_tarball(
 
     match http_attempt {
         Ok(dir) => Ok(dir),
-        Err(err) => clone_via_git_fallback(location, branch, dest).ok_or(err),
+        Err(err) => clone_via_git_fallback(location, branch, token, dest).ok_or(err),
     }
 }
 
@@ -1859,6 +1886,7 @@ fn rebuild_manifest(
                 meta.team.as_deref(),
                 configured_tier,
             ));
+            let catalog_hash = hash_directory(&dir).ok();
             entries.push(CatalogEntry {
                 name: dir_name.clone(),
                 description: meta.description.clone().unwrap_or_default(),
@@ -1871,6 +1899,7 @@ fn rebuild_manifest(
                 source_path: meta.source_path.clone(),
                 source_commit: meta.source_commit.clone(),
                 content_hash: meta.content_hash.clone().unwrap_or_default(),
+                catalog_hash,
                 team: meta.team.clone(),
                 tier,
                 visibility,
@@ -1940,6 +1969,7 @@ fn rebuild_manifest(
                 source_path: pointer.source_path.clone(),
                 source_commit: pointer.source_commit.clone(),
                 content_hash: pointer.content_hash.clone(),
+                catalog_hash: None,
                 team: pointer.team.clone(),
                 tier,
                 visibility,
@@ -2035,6 +2065,7 @@ fn rebuild_manifest(
                 meta.team.as_deref(),
                 configured_tier,
             ));
+            let catalog_hash = hash_directory(&dir).ok();
             entries.push(CatalogEntry {
                 name: entry_name,
                 description: meta.description.clone().unwrap_or_default(),
@@ -2047,6 +2078,7 @@ fn rebuild_manifest(
                 source_path: meta.source_path.clone(),
                 source_commit: meta.source_commit.clone(),
                 content_hash: meta.content_hash.clone().unwrap_or_default(),
+                catalog_hash,
                 team: meta.team.clone(),
                 tier,
                 visibility,
@@ -2109,6 +2141,7 @@ fn rebuild_manifest(
                 source_path: pointer.source_path.clone(),
                 source_commit: pointer.source_commit.clone(),
                 content_hash: pointer.content_hash.clone(),
+                catalog_hash: None,
                 team: pointer.team.clone(),
                 tier,
                 visibility,
