@@ -148,6 +148,14 @@ struct ScannedSkill {
     manifest: SkillManifest,
 }
 
+fn is_skipped_dir(entry: &walkdir::DirEntry) -> bool {
+    if entry.depth() == 0 || !entry.file_type().is_dir() {
+        return false;
+    }
+    let name = entry.file_name().to_string_lossy();
+    name.starts_with('_') || matches!(name.as_ref(), ".git" | ".harbor" | "node_modules")
+}
+
 pub fn build_index(skills_root: &Path, index_dir: &Path) -> Result<IndexStats, IndexError> {
     let start = Instant::now();
     if !skills_root.is_dir() {
@@ -158,7 +166,11 @@ pub fn build_index(skills_root: &Path, index_dir: &Path) -> Result<IndexStats, I
     }
 
     let mut dirs: Vec<PathBuf> = Vec::new();
-    for entry in WalkDir::new(skills_root).follow_links(false) {
+    for entry in WalkDir::new(skills_root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| !is_skipped_dir(e))
+    {
         let entry =
             entry.map_err(|e| IndexError::Other(format!("walk {}: {e}", skills_root.display())))?;
         if entry.file_type().is_dir() && entry.path().join(SKILL_FILE_NAME).is_file() {
