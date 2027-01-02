@@ -51,6 +51,13 @@ fn init_central_repo_bundles_bootstrap_scripts_metaskill_and_compliance_example(
         "hosts.yml",
         "git remote get-url origin",
         "http.sslCAInfo=",
+        "/releases/latest",
+        "application/octet-stream",
+        "compute_sha256",
+        "shasum -a 256",
+        "openssl dgst -sha256",
+        "--include-global",
+        "export PATH=",
     ] {
         assert!(sh_text.contains(needle), "bootstrap.sh missing {needle}");
     }
@@ -71,6 +78,12 @@ fn init_central_repo_bundles_bootstrap_scripts_metaskill_and_compliance_example(
         "--cacert",
         "hosts.yml",
         "git remote get-url origin",
+        "Get-GitHubApiBase",
+        "/releases/latest",
+        "application/octet-stream",
+        "-IncludeGlobal",
+        "--include-global",
+        "$env:PATH",
     ] {
         assert!(ps1_text.contains(needle), "bootstrap.ps1 missing {needle}");
     }
@@ -103,6 +116,62 @@ fn init_central_repo_bundles_bootstrap_scripts_metaskill_and_compliance_example(
 
     let gitignore = fs::read_to_string(target.join(".gitignore")).unwrap();
     assert!(gitignore.contains("/.staging/"));
+}
+
+#[test]
+fn bootstrap_scripts_support_private_ghe_releases_macos_sha256_global_adopt_and_path_hints() {
+    let tmp = TempDir::new().unwrap();
+    let target = tmp.path().join("central");
+    init_central_repo(&target, false).unwrap();
+
+    let sh_bytes = fs::read(target.join("scripts/bootstrap.sh")).unwrap();
+    assert!(
+        !sh_bytes.contains(&b'\r'),
+        "bundled bootstrap.sh must use LF-only line endings"
+    );
+    let sh = String::from_utf8(sh_bytes).unwrap();
+    for needle in [
+        "API_BASE=\"https://api.github.com\"",
+        "API_BASE=\"https://${GITHUB_HOST}/api/v3\"",
+        "${API_BASE}/repos/${CATALOG_REPO}/releases/latest",
+        "Accept: application/octet-stream",
+        "extract_release_asset_url",
+        "compute_sha256",
+        "sha256sum",
+        "shasum -a 256",
+        "openssl dgst -sha256",
+        "--include-global",
+        "\"$SCOPE\" == \"global\"",
+        r#"export PATH=\"${BIN_DIR}:\$PATH\""#,
+    ] {
+        assert!(sh.contains(needle), "bootstrap.sh missing {needle}");
+    }
+    assert!(
+        !sh.contains("jq ") && !sh.contains("python3"),
+        "bootstrap.sh must parse Releases API JSON without requiring jq or python3"
+    );
+
+    let ps1_bytes = fs::read(target.join("scripts/bootstrap.ps1")).unwrap();
+    assert!(
+        ps1_bytes.iter().all(|&b| b <= 127),
+        "bundled bootstrap.ps1 must contain pure 7-bit ASCII bytes only"
+    );
+    let ps1 = String::from_utf8(ps1_bytes).unwrap();
+    for needle in [
+        "function Get-GitHubApiBase",
+        "function Resolve-ReleaseAssetUrl",
+        "$ApiBase/repos/$TargetRepo/releases/latest",
+        "Accept: application/octet-stream",
+        "$Headers[\"Accept\"] = \"application/octet-stream\"",
+        "harbor-windows-x64.exe",
+        "[switch]$IncludeGlobal",
+        "-IncludeGlobal",
+        "$Scope -eq \"global\"",
+        "--include-global",
+        "$env:PATH",
+    ] {
+        assert!(ps1.contains(needle), "bootstrap.ps1 missing {needle}");
+    }
 }
 
 #[test]

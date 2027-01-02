@@ -3,10 +3,11 @@
 # Supports:
 #   - Auto-detecting intranet GHE host from gh hosts.yml or current git origin when -HostName is omitted
 #   - Auto-discovering the intranet `skillharbor` repository by code name via GitHub/GHE Search API when -Repo is omitted
+#   - Private/internal GHE release asset download via Releases API (`Accept: application/octet-stream`) when GITHUB_TOKEN is set
 #   - Enterprise self-signed CA bundles via curl.exe --cacert and transient git -c http.sslCAInfo=...
 #   - Non-interactive GITHUB_TOKEN via transient git -c http.extraHeader=Authorization: Bearer ... (never persisted)
 #   - Non-destructive injection of `.vscode/mcp.json` / `opencode.json` via `harbor setup-mcp`
-#   - Optional `-Adopt` to move pre-existing resident local skills into `~/.harbor/adopted`
+#   - Optional `-Adopt` (and `-IncludeGlobal`) to move pre-existing resident local skills into `~/.harbor/adopted`
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1 -HostName "github.internal.corp" -Agent copilot -Adopt
@@ -18,7 +19,8 @@ param(
     [string]$BinUrl = $env:HARBOR_BIN_URL,
     [string]$ExpectedSha256 = $env:HARBOR_BIN_SHA256,
     [string]$CaBundle = $env:HARBOR_CA_BUNDLE,
-    [switch]$Adopt
+    [switch]$Adopt,
+    [switch]$IncludeGlobal
 )
 
 $ErrorActionPreference = "Stop"
@@ -40,6 +42,14 @@ function Get-CurlExe {
         return $Cmd.Source
     }
     return $null
+}
+
+function Get-GitHubApiBase {
+    param([string]$TargetHost)
+    if ($TargetHost -eq "github.com" -or $TargetHost -eq "www.github.com") {
+        return "https://api.github.com"
+    }
+    return "https://$TargetHost/api/v3"
 }
 
 function Resolve-GitHubHost {
@@ -102,11 +112,7 @@ $CurlExe = Get-CurlExe
 
 function Resolve-SkillharborRepo {
     param([string]$TargetHost)
-    $ApiBase = if ($TargetHost -eq "github.com" -or $TargetHost -eq "www.github.com") {
-        "https://api.github.com"
-    } else {
-        "https://$TargetHost/api/v3"
-    }
+    $ApiBase = Get-GitHubApiBase -TargetHost $TargetHost
     $SearchUrl = "$ApiBase/search/repositories?q=skillharbor+in:name&per_page=5"
     Write-Host "[skillharbor] Discovering central 'skillharbor' repository via $ApiBase ..."
     if ($ActiveCa -and $CurlExe) {
@@ -140,6 +146,57 @@ function Resolve-SkillharborRepo {
     throw "Could not auto-discover 'skillharbor' repository on $TargetHost. Pass -Repo <org>/skillharbor or set GITHUB_TOKEN."
 }
 
+function Resolve-ReleaseAssetUrl {
+    param(
+        [string]$TargetHost,
+        [string]$TargetRepo,
+        [string]$AssetName
+    )
+    $ApiBase = Get-GitHubApiBase -TargetHost $TargetHost
+    $ReleaseUrl = "$ApiBase/repos/$TargetRepo/releases/latest"
+    Write-Host "[skillharbor] Resolving release asset '$AssetName' via $ReleaseUrl ..."
+    try {
+        if ($ActiveCa -and $CurlExe) {
+            $CurlArgs = @(
+                "-fsSL",
+                "--cacert", $ActiveCa,
+                "-H", "User-Agent: skillharbor-bootstrap",
+                "-H", "Accept: application/vnd.github+json"
+            )
+            if ($env:GITHUB_TOKEN) {
+                $CurlArgs += @("-H", "Authorization: Bearer $($env:GITHUB_TOKEN)")
+            }
+            $RawJson = (& $CurlExe @CurlArgs $ReleaseUrl | Out-String)
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($RawJson)) {
+                return $null
+            }
+            $Release = $RawJson | ConvertFrom-Json
+        } else {
+            if ($ActiveCa) {
+                Write-Warning "HARBOR_CA_BUNDLE is set but curl.exe was not found; falling back to Invoke-RestMethod without --cacert."
+            }
+            $Headers = @{
+                "User-Agent" = "skillharbor-bootstrap"
+                "Accept" = "application/vnd.github+json"
+            }
+            if ($env:GITHUB_TOKEN) {
+                $Headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)"
+            }
+            $Release = Invoke-RestMethod -Uri $ReleaseUrl -Headers $Headers -Method Get
+        }
+        if ($Release -and $Release.assets) {
+            foreach ($Asset in $Release.assets) {
+                if ($Asset.name -eq $AssetName -and $Asset.url) {
+                    return [string]$Asset.url
+                }
+            }
+        }
+    } catch {
+        Write-Warning "Releases API lookup failed ($($_.Exception.Message)); falling back to direct release download URL."
+    }
+    return $null
+}
+
 if (-not $Repo) {
     $Repo = Resolve-SkillharborRepo -TargetHost $HostName
     Write-Host "[skillharbor] Resolved repository: $Repo"
@@ -161,28 +218,46 @@ if (-not $HarborBin -and (Test-Path (Join-Path $BinDir "harbor.exe"))) {
 }
 
 if (-not $HarborBin) {
-    if (-not $BinUrl) {
-        $BinUrl = "https://$HostName/$Repo/releases/latest/download/harbor-windows-x64.exe"
+    $AssetName = "harbor-windows-x64.exe"
+    $DownloadUrl = $BinUrl
+    $UseOctetStream = $false
+    if (-not $DownloadUrl) {
+        if ($env:GITHUB_TOKEN) {
+            $AssetApiUrl = Resolve-ReleaseAssetUrl -TargetHost $HostName -TargetRepo $Repo -AssetName $AssetName
+            if ($AssetApiUrl) {
+                $DownloadUrl = $AssetApiUrl
+                $UseOctetStream = $true
+            }
+        }
+        if (-not $DownloadUrl) {
+            $DownloadUrl = "https://$HostName/$Repo/releases/latest/download/$AssetName"
+        }
     }
-    Write-Host "[skillharbor] Downloading harbor.exe from $BinUrl ..."
+    Write-Host "[skillharbor] Downloading harbor.exe from $DownloadUrl ..."
     $TmpBin = Join-Path $BinDir "harbor.tmp.exe"
     if ($ActiveCa -and $CurlExe) {
         $CurlArgs = @("-fsSL", "--cacert", $ActiveCa, "-H", "User-Agent: skillharbor-bootstrap")
+        if ($UseOctetStream) {
+            $CurlArgs += @("-H", "Accept: application/octet-stream")
+        }
         if ($env:GITHUB_TOKEN) {
             $CurlArgs += @("-H", "Authorization: Bearer $($env:GITHUB_TOKEN)")
         }
-        & $CurlExe @CurlArgs -o $TmpBin $BinUrl
+        & $CurlExe @CurlArgs -o $TmpBin $DownloadUrl
         if ($LASTEXITCODE -ne 0) {
             Remove-Item -Force -ErrorAction SilentlyContinue $TmpBin
-            throw "Failed to download harbor.exe from $BinUrl via curl.exe (exit code $LASTEXITCODE)."
+            throw "Failed to download harbor.exe from $DownloadUrl via curl.exe (exit code $LASTEXITCODE)."
         }
     } else {
         if ($ActiveCa) {
             Write-Warning "HARBOR_CA_BUNDLE is set but curl.exe was not found; falling back to Invoke-WebRequest without --cacert."
         }
         $Headers = @{ "User-Agent" = "skillharbor-bootstrap" }
+        if ($UseOctetStream) {
+            $Headers["Accept"] = "application/octet-stream"
+        }
         if ($env:GITHUB_TOKEN) { $Headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)" }
-        Invoke-WebRequest -Uri $BinUrl -OutFile $TmpBin -Headers $Headers -UseBasicParsing
+        Invoke-WebRequest -Uri $DownloadUrl -OutFile $TmpBin -Headers $Headers -UseBasicParsing
     }
     if ($ExpectedSha256) {
         $Actual = (Get-FileHash -Path $TmpBin -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -247,13 +322,35 @@ Write-Host "[skillharbor] Configuring MCP client settings for agent '$Agent' ($S
 
 # 5. Optional: adopt pre-existing resident skills to prevent host context bloat
 if ($Adopt) {
+    $AdoptArgs = @("--root", ".", "--agent", $Agent)
+    if ($IncludeGlobal -or $Scope -eq "global") {
+        $AdoptArgs += "--include-global"
+    }
     Write-Host "[skillharbor] Adopting resident local skills into on-demand BM25 index ..."
-    & $HarborBin adopt --root . --agent $Agent
+    & $HarborBin adopt @AdoptArgs
 }
 
 # 6. Run doctor diagnostics
 Write-Host "[skillharbor] Running environment diagnostics ..."
 & $HarborBin doctor
+
+$NormalizedBinDir = $BinDir.TrimEnd('\', '/')
+$PathEntries = @()
+if ($env:PATH) {
+    $PathEntries = $env:PATH -split ';' | ForEach-Object { $_.Trim().TrimEnd('\', '/') } | Where-Object { $_ }
+}
+$BinInPath = $false
+foreach ($Entry in $PathEntries) {
+    if ($Entry.Equals($NormalizedBinDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $BinInPath = $true
+        break
+    }
+}
+if (-not $BinInPath) {
+    Write-Host ""
+    Write-Host "[skillharbor] Note: '$BinDir' is not currently in your PATH. Add it to your current session or PowerShell profile:"
+    Write-Host "  `$env:PATH = `"$BinDir;`$env:PATH`""
+}
 
 Write-Host ""
 Write-Host "[skillharbor] Bootstrap complete! Agent Greeting Instructions:"
