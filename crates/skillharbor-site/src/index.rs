@@ -240,9 +240,9 @@ pub fn search_static(index: &StaticIndex, query: &str, k: usize) -> Vec<StaticHi
             ranked[start..end].sort_by(|a, b| {
                 let da = &index.docs[a.0];
                 let db = &index.docs[b.0];
-                tier_rank(da)
-                    .cmp(&tier_rank(db))
-                    .then_with(|| is_variant_doc(da).cmp(&is_variant_doc(db)))
+                is_variant_doc(da)
+                    .cmp(&is_variant_doc(db))
+                    .then_with(|| tier_rank(da).cmp(&tier_rank(db)))
                     .then_with(|| da.name.cmp(&db.name))
                     .then_with(|| a.0.cmp(&b.0))
             });
@@ -437,28 +437,25 @@ mod tests {
     }
 
     #[test]
-    fn search_static_tie_breaks_by_tier_then_primary_over_variant() {
-        let mk_entry = |name: &str, source: &str, tier: &str, path: &str| CatalogEntry {
-            name: name.to_string(),
-            description: "Shared weekly report helper".to_string(),
-            version: Some("1.0.0".to_string()),
-            license: Some("MIT".to_string()),
-            triggers: vec!["weekly".to_string()],
-            scenarios: vec!["docs".to_string()],
-            source: source.to_string(),
-            source_repo: None,
-            source_path: None,
-            source_commit: None,
-            content_hash: format!("sha256:{name}"),
-            team: None,
-            tier: Some(tier.to_string()),
-            visibility: "org".to_string(),
-            environment: EnvironmentSpec::default(),
-            path: path.to_string(),
-            synced_at: 1,
-            deprecated: false,
-            revoked: false,
-            revoked_reason: None,
+    fn search_static_tie_breaks_by_primary_then_tier() {
+        let mk_entry = |name: &str, source: &str, tier: &str, path: &str| {
+            serde_json::from_value::<CatalogEntry>(serde_json::json!({
+                "name": name,
+                "description": "Shared weekly report helper",
+                "version": "1.0.0",
+                "license": "MIT",
+                "triggers": ["weekly"],
+                "scenarios": ["docs"],
+                "source": source,
+                "content_hash": format!("sha256:{name}"),
+                "tier": tier,
+                "visibility": "org",
+                "path": path,
+                "synced_at": 1u64,
+                "deprecated": false,
+                "revoked": false,
+            }))
+            .unwrap()
         };
 
         let entries = [
@@ -481,6 +478,7 @@ mod tests {
                 "dept",
                 "catalog/_variants/dept-src--alpha",
             ),
+            mk_entry("alpha", "dept-main", "dept", "catalog/alpha"),
             mk_entry(
                 "alpha--corp",
                 "corp-src",
@@ -498,18 +496,21 @@ mod tests {
         uniform.avg_dl = 10.0;
 
         let hits = search_static(&uniform, "weekly", 10);
-        assert_eq!(hits.len(), 6);
+        assert_eq!(hits.len(), 7);
         let order: Vec<(&str, &str)> = hits
             .iter()
             .map(|h| (h.tier.as_deref().unwrap_or(""), h.name.as_str()))
             .collect();
+        // Primary skills ALWAYS beat variants on equal score (e.g. team primary beats corp variant),
+        // then rank by tier: corp (0) < dept (1) < team (2) < local (3) < other (4).
         assert_eq!(
             order,
             vec![
                 ("corp", "alpha"),
+                ("dept", "alpha"),
+                ("team", "alpha"),
                 ("corp", "alpha--corp"),
                 ("dept", "alpha--dept"),
-                ("team", "alpha"),
                 ("team", "alpha--team"),
                 ("local", "alpha--local"),
             ]

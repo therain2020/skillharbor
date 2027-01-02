@@ -665,6 +665,83 @@ fn unique_sources(docs: &[StaticDoc]) -> usize {
         .len()
 }
 
+fn format_unix_utc(secs: u64) -> String {
+    if secs == 0 {
+        return "—".to_string();
+    }
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+
+    // Howard Hinnant's civil-from-days algorithm (days since 1970-01-01).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{minute:02} UTC")
+}
+
+fn truncate_word_boundary(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if max_chars == 0 {
+        return String::new();
+    }
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+
+    let mut cut: String = trimmed.chars().take(max_chars).collect();
+    let next_is_ws = trimmed
+        .chars()
+        .nth(max_chars)
+        .is_some_and(char::is_whitespace);
+    if !next_is_ws {
+        let half = max_chars / 2;
+        let mut last_ws: Option<(usize, usize)> = None;
+        for (char_idx, (byte_idx, ch)) in cut.char_indices().enumerate() {
+            if ch.is_whitespace() {
+                last_ws = Some((char_idx, byte_idx));
+            }
+        }
+        if let Some((ws_idx, byte_idx)) = last_ws {
+            if ws_idx >= half {
+                cut.truncate(byte_idx);
+            }
+        }
+    }
+
+    let cleaned = cut.trim_end_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                ',' | '.'
+                    | ';'
+                    | ':'
+                    | '-'
+                    | '—'
+                    | '–'
+                    | '/'
+                    | '('
+                    | '['
+                    | '，'
+                    | '。'
+                    | '；'
+                    | '：'
+                    | '、'
+                    | '（'
+            )
+    });
+    format!("{cleaned}...")
+}
+
 fn validate_name(name: &str) -> Result<(), SiteError> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
         return Err(SiteError::Invalid(format!("invalid skill name: {name}")));
@@ -698,13 +775,13 @@ fn render_index_html(
     let host = &target.bootstrap_host;
     let repo = &target.bootstrap_repo;
     let cmd_copilot = format!(
-        "curl.exe -fsSL \"https://{host}/{repo}/raw/main/scripts/bootstrap.ps1\" -o \"$env:TEMP\\skillharbor-bootstrap.ps1\"; powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\skillharbor-bootstrap.ps1\" -HostName \"{host}\" -Repo \"{repo}\" -Agent copilot -Adopt"
+        "$curlArgs = @(); if ($env:HARBOR_CA_BUNDLE) {{ $curlArgs += @('--cacert', \"$env:HARBOR_CA_BUNDLE\") }}; if ($env:GITHUB_TOKEN) {{ $curlArgs += @('-H', \"Authorization: Bearer $env:GITHUB_TOKEN\") }}; curl.exe -fsSL @curlArgs \"https://{host}/{repo}/raw/main/scripts/bootstrap.ps1\" -o \"$env:TEMP\\skillharbor-bootstrap.ps1\"; if ($LASTEXITCODE -eq 0) {{ powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\skillharbor-bootstrap.ps1\" -HostName \"{host}\" -Repo \"{repo}\" -Agent copilot -Adopt }}"
     );
     let cmd_gcp = format!(
-        "curl -fsSL \"https://{host}/{repo}/raw/main/scripts/bootstrap.sh\" | HARBOR_GITHUB_HOST=\"{host}\" bash -s -- --repo \"{repo}\" --agent opencode --adopt"
+        "curl -fsSL ${{HARBOR_CA_BUNDLE:+--cacert \"$HARBOR_CA_BUNDLE\"}} ${{GITHUB_TOKEN:+-H \"Authorization: Bearer $GITHUB_TOKEN\"}} \"https://{host}/{repo}/raw/main/scripts/bootstrap.sh\" | HARBOR_GITHUB_HOST=\"{host}\" bash -s -- --repo \"{repo}\" --agent opencode --adopt"
     );
     let cmd_airgap = format!(
-        "export HTTPS_PROXY=\"http://<host-proxy:port>\"\nexport HARBOR_NETWORK_MODE=proxy-whitelist\nexport HARBOR_GITHUB_HOST=\"{host}\"\nexport HARBOR_CA_BUNDLE=\"/etc/ssl/certs/corp-root-ca.pem\"\ncurl -fsSL ${{HARBOR_CA_BUNDLE:+--cacert \"$HARBOR_CA_BUNDLE\"}} \"https://{host}/{repo}/raw/main/scripts/bootstrap.sh\" | bash -s -- --repo \"{repo}\" --agent opencode --adopt"
+        "export HTTPS_PROXY=\"http://<host-proxy:port>\"\nexport HARBOR_NETWORK_MODE=proxy-whitelist\nexport HARBOR_GITHUB_HOST=\"{host}\"\nexport HARBOR_CA_BUNDLE=\"/etc/ssl/certs/corp-root-ca.pem\"\ncurl -fsSL ${{HARBOR_CA_BUNDLE:+--cacert \"$HARBOR_CA_BUNDLE\"}} ${{GITHUB_TOKEN:+-H \"Authorization: Bearer $GITHUB_TOKEN\"}} \"https://{host}/{repo}/raw/main/scripts/bootstrap.sh\" | bash -s -- --repo \"{repo}\" --agent opencode --adopt"
     );
 
     let skills = index.docs.len();
@@ -754,7 +831,7 @@ fn render_index_html(
 
 <div class="search-box">
 <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5" stroke-linecap="round"/></svg>
-<input id="search" type="search" placeholder="What do you want your coding agent to do? (e.g., PowerPoint deck, PDF forms, React, TDD)" data-i18n-placeholder="search_placeholder" autocomplete="off" aria-label="Search skills" data-i18n-aria-label="search_aria">
+<input id="search" type="search" placeholder="What do you want your coding agent to do? (e.g., PPT, PDF, React, TDD)" data-i18n-placeholder="search_placeholder" autocomplete="off" aria-label="Search skills" data-i18n-aria-label="search_aria">
 <span class="search-kbd">/</span>
 </div>
 
@@ -927,7 +1004,8 @@ fn render_doc_page(doc: &StaticDoc, entry: &CatalogEntry, raw_skill: &str) -> St
     };
     let version = opt(&entry.version);
     let license = opt(&entry.license);
-    let snippet: String = doc.description.chars().take(40).collect();
+    let snippet = truncate_word_boundary(&doc.description, 40);
+    let synced_at_fmt = format_unix_utc(entry.synced_at);
     let usage = format!(
         "skill_search(\"{}\") -> skill_load(\"{}\") -> (if bundled scripts) skill_install(\"{}\")",
         escape_text(&snippet),
@@ -991,7 +1069,7 @@ fn render_doc_page(doc: &StaticDoc, entry: &CatalogEntry, raw_skill: &str) -> St
 <tr><th data-i18n="meta_version">Version</th><td>{version}</td></tr>
 <tr><th data-i18n="meta_license">License</th><td>{license}</td></tr>
 <tr><th data-i18n="meta_sha256">SHA-256</th><td>{content_hash}</td></tr>
-<tr><th data-i18n="meta_synced_at">Synced At</th><td>{synced_at}</td></tr>
+<tr><th data-i18n="meta_synced_at">Synced At</th><td title="{synced_at_raw}">{synced_at_fmt}</td></tr>
 <tr><th data-i18n="meta_path">Path</th><td>{path}</td></tr>
 </table>
 </section>
@@ -1018,7 +1096,8 @@ fn render_doc_page(doc: &StaticDoc, entry: &CatalogEntry, raw_skill: &str) -> St
         version = version,
         license = license,
         content_hash = escape_text(&doc.content_hash),
-        synced_at = entry.synced_at,
+        synced_at_raw = entry.synced_at,
+        synced_at_fmt = escape_text(&synced_at_fmt),
         path = escape_text(&entry.path),
         usage = usage,
         raw = escape_html(raw_skill),
@@ -1107,6 +1186,39 @@ mod unit {
                 "code-review",
                 "meeting-notes"
             ]
+        );
+    }
+
+    #[test]
+    fn format_unix_utc_handles_zero_epoch_and_leap_days() {
+        assert_eq!(format_unix_utc(0), "—");
+        assert_eq!(format_unix_utc(1), "1970-01-01 00:00 UTC");
+        assert_eq!(format_unix_utc(1_700_000_001), "2023-11-14 22:13 UTC");
+        assert_eq!(format_unix_utc(951_825_600), "2000-02-29 12:00 UTC");
+        assert_eq!(format_unix_utc(1_709_210_040), "2024-02-29 12:34 UTC");
+    }
+
+    #[test]
+    fn truncate_word_boundary_preserves_words_and_short_text() {
+        assert_eq!(
+            truncate_word_boundary("  Create Microsoft Word documents  ", 40),
+            "Create Microsoft Word documents"
+        );
+        assert_eq!(
+            truncate_word_boundary("Turn meeting notes into a weekly report 写周报", 40),
+            "Turn meeting notes into a weekly report..."
+        );
+        assert_eq!(
+            truncate_word_boundary("Automate enterprise compliance audit reviews for teams", 40),
+            "Automate enterprise compliance audit..."
+        );
+        assert_eq!(
+            truncate_word_boundary("Automate enterprise compliance, audit: reviews", 40),
+            "Automate enterprise compliance, audit..."
+        );
+        assert_eq!(
+            truncate_word_boundary("Short superlongunbrokenidentifierthatpassesfortychars", 40),
+            "Short superlongunbrokenidentifierthatpas..."
         );
     }
 }

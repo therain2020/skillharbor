@@ -7,6 +7,7 @@
   var CJK_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]/;
   var ALNUM_RE = /[A-Za-z0-9]/;
   var LANG_KEY = 'skillharbor_lang';
+  var SCORE_TIE_EPSILON = 1e-9;
 
   var I18N = {
     en: {
@@ -16,7 +17,7 @@
       request_skill: 'Request a Skill',
       hero_title: 'Discover vetted Agent Skills across your enterprise',
       hero_tagline: 'Zero new infrastructure. One GitHub repository aggregates audited skills across compliance tiers and routes them to VS Code Copilot and OpenCode within a hard 300-token metadata budget.',
-      search_placeholder: 'What do you want your coding agent to do? (e.g., PowerPoint deck, PDF forms, React, TDD)',
+      search_placeholder: 'What do you want your coding agent to do? (e.g., PPT, PDF, React, TDD)',
       search_aria: 'Search skills',
       tier_all: 'All Tiers',
       tier_corp: '[Corp-Audited] Enterprise Baseline',
@@ -197,12 +198,29 @@
     return String(docTier || '').toLowerCase() === String(filterTier).toLowerCase();
   }
 
+  function isVariantDoc(doc) {
+    return !!(doc && doc.name && String(doc.name).indexOf('--') >= 0);
+  }
+
   function tierRank(tier) {
-    var tVal = String(tier || '').toLowerCase();
-    if (tVal === 'corp') { return 0; }
-    if (tVal === 'dept') { return 1; }
+    var tVal = String(tier || '').trim().toLowerCase();
+    if (tVal === 'corp' || tVal === 'company' || tVal === 'enterprise' || tVal === 'org') { return 0; }
+    if (tVal === 'dept' || tVal === 'department' || tVal === 'bu' || tVal === 'division') { return 1; }
     if (tVal === 'team') { return 2; }
-    return 3;
+    if (tVal === 'local' || tVal === 'adopted') { return 3; }
+    return 4;
+  }
+
+  function compareTiedDocs(da, db, idA, idB) {
+    var va = isVariantDoc(da) ? 1 : 0;
+    var vb = isVariantDoc(db) ? 1 : 0;
+    if (va !== vb) { return va - vb; }
+    var ra = tierRank(da.tier);
+    var rb = tierRank(db.tier);
+    if (ra !== rb) { return ra - rb; }
+    var nameCmp = String(da.name || '').localeCompare(String(db.name || ''));
+    if (nameCmp !== 0) { return nameCmp; }
+    return idA - idB;
   }
 
   function browseCatalog(idx, limit, tierFilter) {
@@ -214,10 +232,7 @@
       }
     }
     list.sort(function (a, b) {
-      var ra = tierRank(a.tier);
-      var rb = tierRank(b.tier);
-      if (ra !== rb) { return ra - rb; }
-      return a.name.localeCompare(b.name);
+      return compareTiedDocs(a, b, a.doc_id, b.doc_id);
     });
     return list.slice(0, limit);
   }
@@ -273,11 +288,75 @@
       if (scores[c] !== scores[a]) { return scores[c] - scores[a]; }
       return a - c;
     });
+    var start = 0;
+    while (start < ids.length) {
+      var baseScore = scores[ids[start]];
+      var end = start + 1;
+      while (end < ids.length && Math.abs(baseScore - scores[ids[end]]) < SCORE_TIE_EPSILON) {
+        end++;
+      }
+      if (end - start > 1) {
+        var bucket = ids.slice(start, end);
+        bucket.sort(function (a, c) {
+          return compareTiedDocs(idx.docs[a], idx.docs[c], a, c);
+        });
+        for (var bi = 0; bi < bucket.length; bi++) {
+          ids[start + bi] = bucket[bi];
+        }
+      }
+      start = end;
+    }
     var hits = [];
     for (var j = 0; j < ids.length && j < k; j++) {
       hits.push(docToHit(idx.docs[ids[j]], ids[j], scores[ids[j]]));
     }
     return hits;
+  }
+
+  function findScenarioFallbackQuery(query) {
+    if (!scenarios || !scenarios.length) { return ''; }
+    var qTokens = tokenize(query || '');
+    if (!qTokens.length) { return ''; }
+    var qMulti = {};
+    var qSingle = {};
+    for (var i = 0; i < qTokens.length; i++) {
+      if (qTokens[i].length >= 2) {
+        qMulti[qTokens[i]] = true;
+      } else {
+        qSingle[qTokens[i]] = true;
+      }
+    }
+    var combined = [];
+    var seenKw = {};
+    for (var s = 0; s < scenarios.length; s++) {
+      var kws = scenarios[s] && scenarios[s].keywords ? scenarios[s].keywords : [];
+      var matched = false;
+      for (var k = 0; k < kws.length && !matched; k++) {
+        var kwTokens = tokenize(String(kws[k] || ''));
+        if (kwTokens.length === 1 && kwTokens[0].length === 1) {
+          if (Object.prototype.hasOwnProperty.call(qSingle, kwTokens[0])) {
+            matched = true;
+          }
+        } else {
+          for (var tIdx = 0; tIdx < kwTokens.length; tIdx++) {
+            if (kwTokens[tIdx].length >= 2 && Object.prototype.hasOwnProperty.call(qMulti, kwTokens[tIdx])) {
+              matched = true;
+              break;
+            }
+          }
+        }
+      }
+      if (matched) {
+        for (var m = 0; m < kws.length; m++) {
+          var kw = String(kws[m] || '').trim();
+          if (kw && !Object.prototype.hasOwnProperty.call(seenKw, kw)) {
+            seenKw[kw] = true;
+            combined.push(kw);
+          }
+        }
+      }
+    }
+    return combined.join(' ');
   }
 
   function escapeHtml(value) {
@@ -380,7 +459,14 @@
     updateGapLinks(query);
     if (!index) { return; }
     var limit = query.trim() ? 18 : 60;
-    render(search(index, query, limit, activeTier), query, activeTier);
+    var hits = search(index, query, limit, activeTier);
+    if (!hits.length && query.trim()) {
+      var fallbackQuery = findScenarioFallbackQuery(query);
+      if (fallbackQuery) {
+        hits = search(index, fallbackQuery, limit, activeTier);
+      }
+    }
+    render(hits, query, activeTier);
   }
 
   function copyFallback(text) {
@@ -603,12 +689,13 @@
 
   if (input && results) {
     var timer = null;
+    var chips = document.querySelectorAll('[data-scenario]');
     input.addEventListener('input', function () {
+      for (var c = 0; c < chips.length; c++) { chips[c].classList.remove('active'); }
       if (timer) { clearTimeout(timer); }
       timer = setTimeout(run, 90);
     });
 
-    var chips = document.querySelectorAll('[data-scenario]');
     for (var i = 0; i < chips.length; i++) {
       chips[i].addEventListener('click', function () {
         var wasActive = this.classList.contains('active');

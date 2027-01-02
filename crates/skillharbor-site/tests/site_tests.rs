@@ -251,6 +251,8 @@ fn build_site_generates_portal_three_guides_tier_filters_and_doc_pages() {
     assert!(index_html.contains("id=\"results\""));
     assert!(index_html.contains("id=\"gap-link\""));
     assert!(index_html.contains("What do you want your coding agent to do?"));
+    assert!(index_html
+        .contains("What do you want your coding agent to do? (e.g., PPT, PDF, React, TDD)"));
     assert!(index_html.contains("data-scenario=\"weekly-report\""));
     assert!(index_html.contains("2 skills · 2 sources"));
     assert!(index_html.contains("issues/new?template=skill-gap.yml"));
@@ -276,17 +278,20 @@ fn build_site_generates_portal_three_guides_tier_filters_and_doc_pages() {
     assert!(weekly_html.contains("href=\"../../index.html\""));
     assert!(weekly_html.contains("href=\"../../style.css\""));
     assert!(weekly_html.contains("MCP On-Demand Execution Flow"));
-    assert!(weekly_html.contains("skill_search(\"Turn meeting notes into a weekly report \")"));
+    assert!(weekly_html.contains("skill_search(\"Turn meeting notes into a weekly report...\")"));
     assert!(weekly_html.contains("skill_load(\"weekly-report-writer\")"));
     assert!(weekly_html.contains("skill_install(\"weekly-report-writer\")"));
     assert!(weekly_html.contains("abcdef12"));
     assert!(weekly_html.contains("sha256:aaaa"));
+    assert!(weekly_html.contains("<td title=\"1700000001\">2023-11-14 22:13 UTC</td>"));
     assert!(weekly_html.contains("data-team"));
     assert!(weekly_html.contains("1.2.0"));
     assert!(weekly_html.contains("catalog/weekly-report-writer"));
 
     let docx_html = fs::read_to_string(out_dir.join("skills/docx/index.html")).unwrap();
     assert!(docx_html.contains("docx"));
+    assert!(docx_html.contains("skill_search(\"Create Microsoft Word documents\")"));
+    assert!(docx_html.contains("<td title=\"1700000002\">2023-11-14 22:13 UTC</td>"));
     assert!(docx_html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(!docx_html.contains("<script>alert"));
     assert!(!docx_html.contains("<script src="));
@@ -434,18 +439,23 @@ fn build_site_renders_clone_free_remote_bootstrap_commands() {
     let unbound_out = tempfile::tempdir().unwrap();
     build_site(unbound.path(), unbound_out.path()).unwrap();
     let unbound_html = fs::read_to_string(unbound_out.path().join("index.html")).unwrap();
-    assert!(unbound_html.contains("curl.exe -fsSL \"https://&lt;ghe-host&gt;/&lt;org&gt;/skillharbor/raw/main/scripts/bootstrap.ps1\""));
+    assert!(unbound_html.contains("$curlArgs = @();"));
+    assert!(unbound_html.contains("if ($env:HARBOR_CA_BUNDLE)"));
+    assert!(unbound_html.contains("'--cacert', \"$env:HARBOR_CA_BUNDLE\""));
+    assert!(unbound_html.contains("if ($env:GITHUB_TOKEN)"));
+    assert!(unbound_html.contains("'-H', \"Authorization: Bearer $env:GITHUB_TOKEN\""));
+    assert!(unbound_html.contains("curl.exe -fsSL @curlArgs \"https://&lt;ghe-host&gt;/&lt;org&gt;/skillharbor/raw/main/scripts/bootstrap.ps1\""));
     assert!(unbound_html.contains("$env:TEMP\\skillharbor-bootstrap.ps1"));
     assert!(unbound_html.contains("powershell -ExecutionPolicy Bypass -File"));
     assert!(unbound_html.contains(
         "-HostName \"&lt;ghe-host&gt;\" -Repo \"&lt;org&gt;/skillharbor\" -Agent copilot -Adopt"
     ));
-    assert!(unbound_html.contains("curl -fsSL \"https://&lt;ghe-host&gt;/&lt;org&gt;/skillharbor/raw/main/scripts/bootstrap.sh\" | HARBOR_GITHUB_HOST=\"&lt;ghe-host&gt;\" bash -s -- --repo \"&lt;org&gt;/skillharbor\" --agent opencode --adopt"));
+    assert!(unbound_html.contains("curl -fsSL ${HARBOR_CA_BUNDLE:+--cacert \"$HARBOR_CA_BUNDLE\"} ${GITHUB_TOKEN:+-H \"Authorization: Bearer $GITHUB_TOKEN\"} \"https://&lt;ghe-host&gt;/&lt;org&gt;/skillharbor/raw/main/scripts/bootstrap.sh\" | HARBOR_GITHUB_HOST=\"&lt;ghe-host&gt;\" bash -s -- --repo \"&lt;org&gt;/skillharbor\" --agent opencode --adopt"));
     assert!(unbound_html.contains("export HTTPS_PROXY="));
     assert!(unbound_html.contains("export HARBOR_NETWORK_MODE=proxy-whitelist"));
     assert!(unbound_html.contains("export HARBOR_GITHUB_HOST=\"&lt;ghe-host&gt;\""));
     assert!(unbound_html.contains("export HARBOR_CA_BUNDLE="));
-    assert!(unbound_html.contains("--cacert \"$HARBOR_CA_BUNDLE\""));
+    assert!(unbound_html.contains("curl -fsSL ${HARBOR_CA_BUNDLE:+--cacert \"$HARBOR_CA_BUNDLE\"} ${GITHUB_TOKEN:+-H \"Authorization: Bearer $GITHUB_TOKEN\"} \"https://&lt;ghe-host&gt;/&lt;org&gt;/skillharbor/raw/main/scripts/bootstrap.sh\" | bash -s -- --repo \"&lt;org&gt;/skillharbor\" --agent opencode --adopt"));
 
     // site.json with github_host + repo binds all three remote commands
     let site_bound = make_repo();
@@ -528,4 +538,97 @@ scenarios:
     assert!(detail_html.contains("来源溯源与完整性校验"));
     assert!(!detail_html.contains("<script src="));
     assert!(!detail_html.to_ascii_lowercase().contains("spark"));
+}
+
+#[test]
+fn build_site_ux_polish_utc_word_boundary_and_js_parity() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let manifest = serde_json::json!({
+        "schema": 1,
+        "generated_at": 1_709_210_040u64,
+        "entries": [
+            {
+                "name": "audit-helper",
+                "description": "Automate enterprise compliance audit reviews for teams",
+                "version": "2.0.0",
+                "license": "Apache-2.0",
+                "triggers": ["audit"],
+                "scenarios": ["code-review"],
+                "source": "corp-sec",
+                "tier": "corp",
+                "content_hash": "sha256:1111",
+                "visibility": "org",
+                "path": "catalog/audit-helper",
+                "synced_at": 1_709_210_040u64
+            },
+            {
+                "name": "unsynced-skill",
+                "description": "Short local helper",
+                "triggers": ["local"],
+                "scenarios": [],
+                "source": "local-adopted",
+                "tier": "local",
+                "content_hash": "sha256:2222",
+                "visibility": "org",
+                "path": "catalog/unsynced-skill",
+                "synced_at": 0u64
+            }
+        ]
+    });
+    write_file(
+        &root.join("catalog/_index/manifest.json"),
+        &serde_json::to_string_pretty(&manifest).unwrap(),
+    );
+    write_file(&root.join("catalog/audit-helper/SKILL.md"), "# audit\n");
+    write_file(&root.join("catalog/unsynced-skill/SKILL.md"), "# local\n");
+
+    let out = tempfile::tempdir().unwrap();
+    build_site(root, out.path()).unwrap();
+
+    // Word-boundary snippet truncation + UTC-formatted Synced At with raw unix title
+    let audit_html = fs::read_to_string(out.path().join("skills/audit-helper/index.html")).unwrap();
+    assert!(audit_html.contains("skill_search(\"Automate enterprise compliance audit...\")"));
+    assert!(!audit_html.contains("audit rev\""));
+    assert!(audit_html.contains("<td title=\"1709210040\">2024-02-29 12:34 UTC</td>"));
+
+    // Zero synced_at renders em-dash with raw title="0"
+    let unsynced_html =
+        fs::read_to_string(out.path().join("skills/unsynced-skill/index.html")).unwrap();
+    assert!(unsynced_html.contains("<td title=\"0\">—</td>"));
+    assert!(unsynced_html.contains("skill_search(\"Short local helper\")"));
+
+    // Shortened EN search placeholder and 56px right padding to clear '/' keycap
+    let index_html = fs::read_to_string(out.path().join("index.html")).unwrap();
+    let app_js = fs::read_to_string(out.path().join("app.js")).unwrap();
+    let style_css = fs::read_to_string(out.path().join("style.css")).unwrap();
+    assert!(index_html
+        .contains("What do you want your coding agent to do? (e.g., PPT, PDF, React, TDD)"));
+    assert!(
+        app_js.contains("What do you want your coding agent to do? (e.g., PPT, PDF, React, TDD)")
+    );
+    assert!(style_css.contains("padding: 0 56px 0 48px;"));
+
+    // app.js tie-break parity: SCORE_TIE_EPSILON, primary-first isVariantDoc before tierRank, localeCompare, doc_id
+    assert!(app_js.contains("var SCORE_TIE_EPSILON = 1e-9;"));
+    assert!(app_js.contains("function isVariantDoc(doc)"));
+    assert!(app_js.contains("function compareTiedDocs(da, db, idA, idB)"));
+    let cmp_start = app_js.find("function compareTiedDocs").unwrap();
+    let cmp_body = &app_js[cmp_start..cmp_start + 400];
+    let variant_pos = cmp_body.find("isVariantDoc").unwrap();
+    let tier_pos = cmp_body.find("tierRank").unwrap();
+    let name_pos = cmp_body.find("localeCompare").unwrap();
+    assert!(variant_pos < tier_pos && tier_pos < name_pos);
+    assert!(app_js.contains("tVal === 'local' || tVal === 'adopted'"));
+    assert!(app_js.contains("return 4;"));
+
+    // Clear stale scenario chip highlight on manual input
+    let input_listener_pos = app_js.find("input.addEventListener('input'").unwrap();
+    let input_listener_body = &app_js[input_listener_pos..input_listener_pos + 220];
+    assert!(input_listener_body.contains("chips[c].classList.remove('active')"));
+
+    // Cross-lingual Chinese-to-English scenario fallback
+    assert!(app_js.contains("function findScenarioFallbackQuery(query)"));
+    assert!(app_js.contains("if (!hits.length && query.trim())"));
+    assert!(app_js.contains("var fallbackQuery = findScenarioFallbackQuery(query);"));
 }
